@@ -7,6 +7,7 @@ import datetime
 import copy as _copy
 
 from xlsx_safe import load_workbook_frozen
+import branch_ids
 
 def copy_cell_format(src_cell, dst_cell):
     """Copy number format + style from src_cell to dst_cell (call after
@@ -137,8 +138,24 @@ def main():
             ws_bp.cell(row=r, column=6).value = old_token
 
         new_bp_r = last_bp_r + 1
-        cycle_id = int(ws_bp.cell(row=last_bp_r, column=1).value or 0) + 1
+        local_cycle = int(ws_bp.cell(row=last_bp_r, column=1).value or 0)
+        cycle_id = local_cycle + 1
         recommend_id = int(ws_bp.cell(row=last_bp_r, column=9).value or 18400) + 1
+        # Another branch may already have added holiday cycles after this workspace's last one. Treat
+        # them as present: the new cycle continues after them, and every "+N per cycle" offset below is
+        # applied once per cycle skipped, so IDs follow the same sequence trunk will have after the merge.
+        branch_ids.set_active(design_path)
+        f_cycle, f_label = branch_ids.foreign_max("festivals_bp.xlsx", "festivals_bp", 1, header=branch_ids.header_of(ws_bp, 1))
+        steps = 1
+        if f_cycle is not None and f_cycle >= cycle_id:
+            steps = f_cycle - local_cycle + 1
+            print(f"[branch IDs] festivals_bp: {f_label} already has holiday cycles up to {f_cycle}; "
+                  f"this one becomes cycle {local_cycle + steps} and per-cycle offsets are applied x{steps}.")
+            cycle_id = local_cycle + steps
+        recommend_id = branch_ids.bump(recommend_id, "festivals_bp.xlsx", "festivals_bp", 9,
+                                       header=branch_ids.header_of(ws_bp, 9), what="festivals_bp recommend ID")
+        recommend_id = branch_ids.bump(recommend_id, "store.xlsx", "recommend_gift", 1, lo=recommend_id - recommend_id % 100,
+                                       hi=recommend_id - recommend_id % 100 + 100, what="recommend_gift ID (holiday BP)")
 
         # Duplicate last row values initially
         for c in range(1, ws_bp.max_column + 1):
@@ -163,7 +180,10 @@ def main():
         # Determine suffixes and last item id from previous group of 4
         prev_group_start = max(2, last_ext_r - 3)
         prev_item_id = int(ws_ext.cell(row=last_ext_r, column=5).value or 3310)
-        new_item_id = prev_item_id + 1
+        new_item_id = branch_ids.bump(prev_item_id + 1, "festivals_bp.xlsx", "扩展表", 5,
+                                      header=branch_ids.header_of(ws_ext, 5), what="扩展表 item ID")
+        new_item_id = branch_ids.bump(new_item_id, "item.xlsx", "item", 1, lo=new_item_id - new_item_id % 100,
+                                      hi=new_item_id - new_item_id % 100 + 100, what="item ID (holiday BP pass)")
         
         for i in range(4):
             src_r = prev_group_start + i
@@ -185,8 +205,8 @@ def main():
             # Actually, looking at current data: 38074, 38075, 38076, 38077. So they increment by 4 from previous group's corresponding row?
             # User said: 'Remaining columns will be incremented by 1'. If Row 70 (38074) was duplicated to 74? 38074 + 4 = 38078. 
             # Let's use: prev_row_val + 4.
-            ws_ext.cell(row=tgt_r, column=1).value = int(ws_ext.cell(row=src_r, column=1).value) + 4
-            ws_ext.cell(row=tgt_r, column=4).value = int(ws_ext.cell(row=src_r, column=4).value) + 4
+            ws_ext.cell(row=tgt_r, column=1).value = int(ws_ext.cell(row=src_r, column=1).value) + 4 * steps
+            ws_ext.cell(row=tgt_r, column=4).value = int(ws_ext.cell(row=src_r, column=4).value) + 4 * steps
             ws_ext.cell(row=tgt_r, column=5).value = new_item_id
 
         # --- 3. chest_plan ---
@@ -205,7 +225,7 @@ def main():
                 dst_c.value = src_c.value
                 copy_cell_format(src_c, dst_c)
             
-            ws_cp.cell(row=tgt_r, column=1).value = int(ws_cp.cell(row=src_r, column=1).value) + 4
+            ws_cp.cell(row=tgt_r, column=1).value = int(ws_cp.cell(row=src_r, column=1).value) + 4 * steps
             
             old_alias = str(ws_cp.cell(row=src_r, column=2).value)
             match = re.match(r'(\d{6})(.*)', old_alias)
@@ -250,7 +270,7 @@ def main():
                 # +100 was wrong: it only advances one "sub-group slot" (BP1/2/3/4
                 # each start 100 apart within a cycle), causing IDs to collide
                 # with an existing cycle 2-3 holiday cycles later.
-                ws_cond.cell(row=tgt_r, column=1).value = int(ws_cond.cell(row=src_r, column=1).value) + 400
+                ws_cond.cell(row=tgt_r, column=1).value = int(ws_cond.cell(row=src_r, column=1).value) + 400 * steps
 
         wb_bp.save(bp_path)
 
@@ -291,7 +311,7 @@ def main():
 
             # Store Item ID (Col 1): offset by the block size, matching the
             # spacing observed between consecutive real holiday cycles.
-            ws_sr.cell(row=tgt_r, column=1).value = int(ws_sr.cell(row=src_r, column=1).value) + num_sr
+            ws_sr.cell(row=tgt_r, column=1).value = int(ws_sr.cell(row=src_r, column=1).value) + num_sr * steps
             # Swap Alias (Col 2 & 3)
             ws_sr.cell(row=tgt_r, column=2).value = str(ws_sr.cell(row=src_r, column=2).value).replace(old_holiday_prefix, holiday_id)
             ws_sr.cell(row=tgt_r, column=3).value = str(ws_sr.cell(row=src_r, column=3).value).replace(old_holiday_prefix, holiday_id)
@@ -312,7 +332,7 @@ def main():
                 dst_c.value = src_c.value
                 copy_cell_format(src_c, dst_c)
 
-            ws_sp.cell(row=tgt_r, column=1).value = int(ws_sp.cell(row=src_r, column=1).value) + num_sp
+            ws_sp.cell(row=tgt_r, column=1).value = int(ws_sp.cell(row=src_r, column=1).value) + num_sp * steps
             ws_sp.cell(row=tgt_r, column=2).value = str(ws_sp.cell(row=src_r, column=2).value).replace(old_holiday_prefix, holiday_id)
             # Content String sync
             content = str(ws_sp.cell(row=tgt_r, column=3).value)
@@ -337,6 +357,26 @@ def main():
         # Recharge ID list — pulled from the just-inserted store_recharge rows
         recharge_ids = [str(int(ws_sr.cell(row=insert_sr + j, column=1).value)) for j in range(num_sr)]
         ws_rg.cell(row=insert_rg, column=3).value = ",".join(recharge_ids)
+
+        # Safety net: the per-cycle pattern assumes the other branch followed it too.
+        clashes = []
+        def _check(xlsx, sheet, ws, rows, col=1):
+            used = {}
+            for label, n in branch_ids.foreign_ints(xlsx, sheet, col, header=branch_ids.header_of(ws, col)):
+                used.setdefault(n, label)
+            for r in rows:
+                n = branch_ids.to_int(ws.cell(row=r, column=col).value)
+                if n in used:
+                    clashes.append(f"{xlsx} {sheet} {n} (also in {used[n]})")
+        _check("festivals_bp.xlsx", "扩展表", ws_ext, range(new_ext_start, new_ext_start + 4))
+        _check("festivals_bp.xlsx", "chest_plan", ws_cp, range(new_cp_start, new_cp_start + 4))
+        if template_rows:
+            _check("festivals_bp.xlsx", "chest_conditions", ws_cond, range(next_cond_start, next_cond_start + len(template_rows)))
+        _check("store.xlsx", "store_recharge", ws_sr, range(insert_sr, insert_sr + num_sr))
+        _check("store.xlsx", "store_package", ws_sp, range(insert_sp, insert_sp + num_sp))
+        if clashes:
+            print("WARNING [branch IDs]: these new IDs are already used in another branch - fix before merging: "
+                  + "; ".join(clashes[:12]) + (" ..." if len(clashes) > 12 else ""))
 
         wb_store.save(store_path)
         print("Successfully updated Holiday BattlePass configuration.")

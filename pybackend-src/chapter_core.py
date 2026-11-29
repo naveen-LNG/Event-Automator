@@ -35,6 +35,7 @@ from datetime import datetime as _datetime, timedelta as _timedelta
 from pathlib import Path
 
 import openpyxl
+import branch_ids
 
 from xlsx_safe import load_workbook_frozen
 from openpyxl.styles import PatternFill, Font
@@ -72,8 +73,11 @@ class Cfg:
 
     def __init__(self, branch_root, workspace, old_ch, display_offset=10,
                  sim_path=None, lvl_py=None, map_builder=None,
-                 sim_repeat=500, sim_p_num=None, sim_tag=""):
+                 sim_repeat=500, sim_p_num=None, sim_tag="", new_ch=None):
         self.branch_root = Path(branch_root)
+        # Normally old_ch + 1. Higher when another branch already added the next chapter(s):
+        # this workspace still clones its own latest chapter (old_ch) but numbers the new one after theirs.
+        self._new_ch = int(new_ch) if new_ch else None
         self.workspace = workspace
         self.old_ch = int(old_ch)
         self.display_offset = int(display_offset)
@@ -133,7 +137,7 @@ class Cfg:
 
     @property
     def new_ch(self):
-        return self.old_ch + 1
+        return self._new_ch if self._new_ch and self._new_ch > self.old_ch else self.old_ch + 1
 
     @property
     def disp_old(self):
@@ -1024,7 +1028,8 @@ def run_step4_reward_config(cfg: AppConfig, log):
     ws_item = wb2["item"]
     if last_item_vals_ro is not None:
         new_item = [_cell_replace(v, old_ch, new_ch, old_d, new_d) for v in last_item_vals_ro]
-        new_item[0] = int(float(last_item_vals_ro[0])) + 1
+        new_item[0] = branch_ids.bump(int(float(last_item_vals_ro[0])) + 1, "item.xlsx", "item", 1,
+                                      lo=4000, hi=4200, what="item ID (chapter 4000-4199)")
         _insert_row_at(ws_item, last_item_row_num + 1, new_item)
         log(f"  item: inserted row {new_item[0]} after sheet row {last_item_row_num}")
     else:
@@ -1057,7 +1062,8 @@ def run_step4_reward_config(cfg: AppConfig, log):
                 last_store_vals = [c.value for c in row]
         if last_store_vals:
             new_r = [_cell_replace(v, old_ch, new_ch, old_d, new_d) for v in last_store_vals]
-            new_r[0] = int(last_store_vals[0]) + 1  # increment ID
+            new_r[0] = branch_ids.bump(int(last_store_vals[0]) + 1, "store.xlsx", sheet_name, 1,
+                                       lo=40001, hi=41000, what=f"{sheet_name} ID (chapter store)")
             _insert_row_at(ws_s, last_store_row_num + 1, new_r)
             log(f"  {sheet_name}: inserted row {new_r[0]} after row {last_store_row_num}")
         else:
@@ -1085,8 +1091,10 @@ def run_step4_reward_config(cfg: AppConfig, log):
         src_rn, src = ch_noti[-1]
         last_noti = list(src)
         try:
-            last_noti[0] = max(r[0] for _, r in noti_all
-                               if r[0] and isinstance(r[0], int)) + 1
+            last_noti[0] = branch_ids.bump(max(r[0] for _, r in noti_all
+                                               if r[0] and isinstance(r[0], int)) + 1,
+                                           "notification.xlsx", "server_notification", 1,
+                                           what="server_notification ID")
         except (ValueError, TypeError):
             pass
         last_noti[1] = f"{new_d}章节上线"
@@ -1324,6 +1332,10 @@ def run_step6_asset_config(cfg: AppConfig, log):
     max_zone_id = max((v[0] for rn, v in rz if isinstance(v[0], int)), default=0)
     max_fruit   = max((v[0] for rn, v in rows_of(wb3["harvest"], 6)
                        if isinstance(v[0], int)), default=0)
+    # Continue after ids another branch/workspace already uses (parallel chapter updates).
+    local_max_fruit = max_fruit
+    max_fruit = branch_ids.bump(max_fruit + 1, "pve_chapter.xlsx", "harvest", 1, what="harvest fruit ID") - 1
+    max_zone_id = branch_ids.bump(max_zone_id + 1, "pve_chapter.xlsx", "reward_zone", 1, what="reward_zone ID") - 1
     new_fruits  = [max_fruit + i + 1 for i in range(fruits_per_chapter)]
     new_zone_ids = [max_zone_id + i + 1 for i in range(len(old_zones))]
     new_rz = []
@@ -1343,7 +1355,7 @@ def run_step6_asset_config(cfg: AppConfig, log):
     # Sheet: harvest — one row per new fruit; atlas = MAP_FRUIT_{id//10}
     ws_hv = wb3["harvest"]
     hv = rows_of(ws_hv, 6)
-    old_fruits = [nf - fruits_per_chapter for nf in new_fruits]
+    old_fruits = [local_max_fruit - fruits_per_chapter + i + 1 for i in range(fruits_per_chapter)]
     old_hv = sorted([(rn, v) for rn, v in hv if v[0] in old_fruits],
                     key=lambda x: x[1][0])
     new_hv = []
@@ -1354,6 +1366,7 @@ def run_step6_asset_config(cfg: AppConfig, log):
             nv[c] = re.sub(r"FRUIT\d+", f"FRUIT{nf}", str(v[c])) if v[c] else v[c]
         nv[5] = f"MAP_FRUIT_{nf // 10}"                              # atlas (decade-packed)
         new_hv.append(nv)
+    fruit_map = {v[0]: nf for (rn, v), nf in zip(old_hv, new_fruits)}
     if old_hv:
         _insert_block_after(ws_hv, old_hv[-1][0], new_hv)
         log(f"  harvest: inserted {len(new_hv)} fruits {new_fruits[0]}–{new_fruits[-1]} "
@@ -1411,7 +1424,7 @@ def run_step6_asset_config(cfg: AppConfig, log):
     new_map = []
     for rn, v in old_map:
         nv = list(v)
-        nv[0] = v[0] + 1000                                         # A 78001 -> 79001
+        nv[0] = v[0] + (new_ch - old_ch) * 1000                     # A 78001 -> 79001
         nv[1] = tf(v[1], mapid=False, chinese=True,  display=False) # B 第七十八章节地图n
         nv[2] = tf(v[2], mapid=False, chinese=True,  display=False) # C 场景七十八地图片n
         nv[3] = tf(v[3], mapid=False, chinese=False, display=True)  # D 章节78关卡
@@ -1507,7 +1520,7 @@ def run_step6_asset_config(cfg: AppConfig, log):
             m = re.match(r"FRUIT(\d+)_(\d+)", str(v[0]))
             if not m:
                 continue
-            nfid = int(m.group(1)) + fruits_per_chapter
+            nfid = fruit_map.get(int(m.group(1)), int(m.group(1)) + fruits_per_chapter)
             state = m.group(2)
             nv = list(v)
             nv[0] = f"FRUIT{nfid}_{state}"
@@ -2098,7 +2111,7 @@ def run_qa_validation(cfg: AppConfig, log):
                 and old_ch * 1000 < r[0] <= old_ch * 1000 + 200}
         drift = []
         for r in body:
-            p = prev.get(r[0] - 1000)
+            p = prev.get(r[0] - (new_ch - old_ch) * 1000)
             if not p:
                 continue
             for c in range(i_u, min(i_u + 8, len(r), len(p))):

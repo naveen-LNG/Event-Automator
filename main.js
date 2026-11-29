@@ -175,7 +175,21 @@ function loadConfig() {
     cfg.authorId = cfg.authorId || detected.authorId;
     cfg.authorName = cfg.authorName || detected.authorName;
   }
+  publishDesignDirs(cfg);
   return cfg;
+}
+
+// Every configured branch x workspace design folder, inherited by every Python child process
+// (branch_ids.py), so new IDs continue after the highest ID ANY branch already uses and parallel
+// event reopens don't clash when merged to trunk.
+function publishDesignDirs(cfg) {
+  const dirs = {};
+  for (const key of BRANCH_KEYS) {
+    const root = (cfg.branchPaths || {})[key];
+    if (!root) continue;
+    for (const ws of WORKSPACES) dirs[`${key} / ${ws}`] = resolveDesignPath(root, ws);
+  }
+  process.env.EA_ALL_DESIGN_DIRS = JSON.stringify(dirs);
 }
 
 function saveConfig(partial) {
@@ -185,6 +199,7 @@ function saveConfig(partial) {
     merged.branchPaths = Object.assign({}, current.branchPaths, partial.branchPaths);
   }
   fs.writeFileSync(configPath(), JSON.stringify(merged, null, 2), 'utf-8');
+  publishDesignDirs(merged);
   return merged;
 }
 
@@ -429,6 +444,7 @@ async function warnIfClaudeExtensionMissing(win) {
 }
 
 app.whenReady().then(() => {
+  loadConfig();   // publishes EA_ALL_DESIGN_DIRS before any backend runs
   const win = createWindow();
   checkForUpdates(win);
   warnIfClaudeExtensionMissing(win);

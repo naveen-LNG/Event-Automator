@@ -6,6 +6,7 @@ import stat
 import json
 import openpyxl
 from xlsx_safe import load_workbook_frozen
+import branch_ids
 import copy as _copy
 
 
@@ -91,6 +92,15 @@ def last_row_matching_prefix(ws, col, prefix_regex):
     return last_row, last_num
 
 
+def past_other_suffix(last_num, xlsx, sheet, col, pattern, what):
+    """Continue a NAME_NN sequence after the highest NN another branch/workspace already uses."""
+    f_num, f_label = branch_ids.foreign_max_suffix(xlsx, sheet, col, pattern)
+    if f_num is not None and f_num > (last_num or 0):
+        print(f"[branch IDs] {what}: {f_label} already uses up to {f_num}; continuing after it.")
+        return f_num
+    return last_num
+
+
 def main():
     try:
         design_path = sys.argv[1]
@@ -144,6 +154,8 @@ def main():
             raise ValueError("icon_skin: '// 卡牌皮肤' divider not found")
         frame_template = [ws_icon.cell(last_frame_row, c) for c in range(1, ws_icon.max_column + 1)]
 
+        branch_ids.set_active(design_path)
+        last_frame_num = past_other_suffix(last_frame_num, "icon.xlsx", "icon_skin", 1, r"^FRAME_SHOP_(\d+)$", "icon_skin FRAME_SHOP")
         new_frame_nums = [last_frame_num + 1, last_frame_num + 2]
         shift_rows_down(ws_icon, card_skin_divider, 2)
         for i, (num, alias) in enumerate(zip(new_frame_nums, [frame1_alias, frame2_alias])):
@@ -163,6 +175,7 @@ def main():
         card_template = [ws_icon.cell(last_card_row, c) for c in range(1, ws_icon.max_column + 1)]
         card_big_template = [ws_icon.cell(last_card_row + 1, c) for c in range(1, ws_icon.max_column + 1)]
         avatar_divider = find_divider_row(ws_icon, "//头像")
+        last_card_num = past_other_suffix(last_card_num, "icon.xlsx", "icon_skin", 1, r"^CARD_SKIN_(?:MID|BIG)_(\d+)$", "icon_skin CARD_SKIN")
         new_card_num = last_card_num + 1
         if avatar_divider is not None:
             shift_rows_down(ws_icon, avatar_divider, 2)
@@ -192,6 +205,7 @@ def main():
         item_5xxx_template = [ws_item.cell(last_5xxx_row, c) for c in range(1, ws_item.max_column + 1)]
         insert_5xxx_at = last_5xxx_row + 1
         shift_rows_down(ws_item, insert_5xxx_at, 2)
+        last_5xxx_id = branch_ids.bump(last_5xxx_id + 1, "item.xlsx", "item", 1, lo=5000, hi=6000, what="item 5xxx frame ID") - 1
         new_5xxx_ids = [last_5xxx_id + 1, last_5xxx_id + 2]
         for i, (item_id, alias, frame_num) in enumerate(
             zip(new_5xxx_ids, [frame1_alias, frame2_alias], new_frame_nums)
@@ -220,7 +234,7 @@ def main():
                 f"sheet layout has changed, stopping rather than risking an overwrite."
             )
         shift_rows_down(ws_item, insert_6xxx_at, 1)
-        new_6xxx_id = last_6xxx_id + 1
+        new_6xxx_id = branch_ids.bump(last_6xxx_id + 1, "item.xlsx", "item", 1, lo=6000, hi=7000, what="item 6xxx card back ID")
         row_vals = {
             1: new_6xxx_id, 2: cardback_alias, 3: "装饰卡背卡面",
             7: f"{cardback_alias}皮肤中图", 8: f"{cardback_alias}皮肤中图", 9: f"{cardback_alias}皮肤大图",
@@ -274,6 +288,7 @@ def main():
         starpass_divider = find_divider_row(ws_key, "// StarPass")
         if starpass_divider is None:
             raise ValueError("key_asset: '// StarPass' divider not found")
+        last_cardshop_num = past_other_suffix(last_cardshop_num, "asset_ref.xlsx", "key_asset", 1, r"^CARD_SHOP_(\d+)$", "key_asset CARD_SHOP")
         new_cardshop_num = last_cardshop_num + 1
         shift_rows_down(ws_key, starpass_divider, 1)
         cardshop_name = f"CARD_SHOP_{new_cardshop_num}"
@@ -295,7 +310,17 @@ def main():
             if isinstance(v, (int, float)) and v > last_base:
                 last_base = int(v)
                 last_base_row = r
-        new_base = last_base + 10000
+        f_base, f_label = branch_ids.foreign_max("card.xlsx", "card_skin_atlas", 1)
+        if f_base is not None and f_base > last_base:
+            print(f"[branch IDs] card_skin_atlas: {f_label} already uses base {f_base}; continuing after it.")
+            new_base = (f_base // 10000) * 10000 + 10000
+        else:
+            new_base = last_base + 10000
+        # card_style ids live at base..base+9999: skip any base another branch already filled there too.
+        style_bases = {n // 10000 * 10000 for n in branch_ids.foreign_set("card.xlsx", "card_style", 1)}
+        while new_base in style_bases:
+            print(f"[branch IDs] card_style: base {new_base} is already used in another branch; trying {new_base + 10000}.")
+            new_base += 10000
         atlas_template = [ws_atlas.cell(last_base_row, c) for c in range(1, ws_atlas.max_column + 1)]
         r = get_real_last_row(ws_atlas) + 1
         row_vals = {1: new_base, 2: cardback_alias, 3: cardshop_name, 4: cardshop_name}
@@ -375,7 +400,7 @@ def main():
         last_10xxx_id = None
         for r in range(2, ws_shopitem.max_row + 1):
             raw = str(ws_shopitem.cell(r, 1).value or "").strip()
-            if raw.isdigit() and raw.startswith("100"):
+            if raw.isdigit() and 10000 <= int(raw) < 20000:   # card-back series (10001..); a range, not a "100" prefix
                 last_10xxx_row = r
                 last_10xxx_id = int(raw)
         shopitem_10xxx_template = [ws_shopitem.cell(last_10xxx_row, c) for c in range(1, ws_shopitem.max_column + 1)]
@@ -387,7 +412,8 @@ def main():
                 f"皮肤Item: expected '// 头像框系列' right after the last 10xxx row "
                 f"({last_10xxx_row}) but found it at {frame_series_divider} — layout changed, stopping."
             )
-        new_10xxx_id = last_10xxx_id + 1
+        new_10xxx_id = branch_ids.bump(last_10xxx_id + 1, "skin_shop.xlsx", "皮肤Item", 1,
+                                       lo=10000, hi=20000, what="皮肤Item 10xxx card back SKU")
         shift_rows_down(ws_shopitem, frame_series_divider, 1)
         # col 1 (皮肤商品ID) must be a string, matching every existing row —
         # a raw int here breaks the client's ID lookup against the 皮肤商店 shelf list.
@@ -402,11 +428,13 @@ def main():
         last_20xxx_id = None
         for r in range(2, ws_shopitem.max_row + 1):
             raw = str(ws_shopitem.cell(r, 1).value or "").strip()
-            if raw.isdigit() and raw.startswith("200"):
+            if raw.isdigit() and 20000 <= int(raw) < 30000:   # frame series; "200" prefix would lose 20100+
                 last_20xxx_row = r
                 last_20xxx_id = int(raw)
         shopitem_20xxx_template = [ws_shopitem.cell(last_20xxx_row, c) for c in range(1, ws_shopitem.max_column + 1)]
         insert_at = get_real_last_row(ws_shopitem) + 1
+        last_20xxx_id = branch_ids.bump(last_20xxx_id + 1, "skin_shop.xlsx", "皮肤Item", 1,
+                                        lo=20000, hi=30000, what="皮肤Item 20xxx frame SKU") - 1
         new_20xxx_ids = [last_20xxx_id + 1, last_20xxx_id + 2]
         for i, (sku_id, item_id) in enumerate(zip(new_20xxx_ids, new_5xxx_ids)):
             r = insert_at + i

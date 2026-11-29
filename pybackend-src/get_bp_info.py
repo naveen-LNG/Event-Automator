@@ -3,6 +3,7 @@ import os
 import json
 import openpyxl
 import re
+import branch_ids
 
 def get_last_data_row(ws, id_col=1):
     for r in range(ws.max_row, 0, -1):
@@ -83,6 +84,15 @@ def main():
             "last_800_cycle": last_800_cycle,
             "last_900_cycle": last_900_cycle
         }
+        # Continue after IDs any other branch/workspace already uses, so parallel BPs don't clash on merge.
+        branch_ids.set_active(design_path)
+        for key, sheet, col in (("last_cycle_id", "battle_pass", 1), ("last_item_id", "battle_pass", 9),
+                                ("last_scheme_id", sname_cp, 1)):
+            ws_h = ws_bp if sheet == "battle_pass" else ws_cp
+            f_max, f_label = branch_ids.foreign_max("battle_pass.xlsx", sheet, col, header=branch_ids.header_of(ws_h, col))
+            if f_max is not None and f_max > result[key]:
+                result.setdefault("from_other_branch", {})[key] = {"local": result[key], "other": f_max, "where": f_label}
+                result[key] = f_max
         print(json.dumps(result))
 
     except Exception as e:

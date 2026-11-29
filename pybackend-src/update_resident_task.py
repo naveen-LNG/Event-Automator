@@ -6,6 +6,7 @@ import openpyxl
 import copy as _copy
 
 from xlsx_safe import load_workbook_frozen
+import branch_ids
 from datetime import datetime, timedelta, time as dt_time
 
 
@@ -265,6 +266,8 @@ def update_resident_task(design_path, event_id, event_name, start_time, end_time
                   f"actually continues from ({cursor_date}) — using {cursor_date} to keep the chain gapless.")
         remaining_days = duration_days
         cur_type = next_type
+        last_id_num = branch_ids.bump(last_id_num + 1, "resident_task.xlsx", "任务链", 1,
+                                      header=branch_ids.header_of(ws_chain, 1), what="任务链 ID") - 1
         planned = []
         for i in range(num_new_rows):
             days_this_row = min(7, remaining_days)
@@ -339,6 +342,7 @@ def main():
 
     try:
         design_path = sys.argv[1]
+        branch_ids.set_active(design_path)
         payload_path = sys.argv[2]
     except IndexError:
         print("Error: Missing args")

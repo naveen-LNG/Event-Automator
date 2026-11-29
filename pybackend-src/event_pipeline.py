@@ -7,6 +7,7 @@ import re
 import copy as _copy
 import builtins
 from xlsx_safe import load_workbook_frozen, mini_mgr_columns
+import branch_ids
 
 
 def open(file, mode='r', *args, **kwargs):  # noqa: A001 - deliberately shadows builtins.open
@@ -2565,6 +2566,7 @@ def update_events_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                 if src_row:
                     new_row = real_max + 1
                     last_id = get_last_numeric_id(ws, 1)
+                    last_id = branch_ids.bump(last_id + 1, "events.xlsx", "event_type", 1, branch_ids.header_of(ws, 1), what="events event_type ID") - 1
                     
                     for c in range(1, ws.max_column + 1):
                         src_c = ws.cell(src_row, c)
@@ -2597,6 +2599,7 @@ def update_events_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                 if src_row:
                     new_row = real_max + 1
                     last_id = get_last_numeric_id(ws, 1)
+                    last_id = branch_ids.bump(last_id + 1, "events.xlsx", "event_entrance", 1, branch_ids.header_of(ws, 1), what="events event_entrance ID") - 1
                     
                     for c in range(1, ws.max_column + 1):
                         src_c = ws.cell(src_row, c)
@@ -2628,6 +2631,7 @@ def update_events_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                 if src_row:
                     new_row = real_max + 1
                     last_id = get_last_numeric_id(ws, 1)
+                    last_id = branch_ids.bump(last_id + 1, "events.xlsx", "event_score", 1, branch_ids.header_of(ws, 1), what="events event_score ID") - 1
                     
                     for c in range(1, ws.max_column + 1):
                         src_c = ws.cell(src_row, c)
@@ -2816,6 +2820,8 @@ def update_events_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                     
                     # Col 6: DeepLink - auto increment
                     last_deeplink = get_last_numeric_id(ws, 6)
+                    last_deeplink = branch_ids.bump(last_deeplink + 1, "events.xlsx", achieve_sheet, 6, branch_ids.header_of(ws, 6),
+                                                    what="events 活动成就 DeepLink ID") - 1
                     ws.cell(new_row, 6, last_deeplink + 1)
                     
                     log(f"activity_achievement: Added row {new_row} for {tgt_evt}.")
@@ -3115,6 +3121,8 @@ def update_item_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
                         old_id = int(old_id_str)
                         range_key = old_id // 1000
                         new_id = max_ids_by_range.get(range_key, old_id) + 1
+                        new_id = branch_ids.bump(new_id, "item.xlsx", ws.title, 1, branch_ids.header_of(ws, 1),
+                                                 lo=range_key * 1000, hi=(range_key + 1) * 1000, what="item ID")
                         max_ids_by_range[range_key] = new_id
                         row_data[0] = new_id
                         id_map[old_id] = new_id
@@ -3308,6 +3316,8 @@ def update_event_shop_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                 if id_val and id_val > max_id:
                     max_id = id_val
             
+            max_id = branch_ids.bump(max_id + 1, "event_shop.xlsx", item_sheet, 1, branch_ids.header_of(ws_item, 1),
+                                     what="event_shop 物品 ID") - 1
             new_group_start = (max_id // 100 + 1) * 100 + 1
             log(f"item_sheet: Last max ID was {max_id}. New group starts at {new_group_start}.")
             
@@ -4648,6 +4658,12 @@ def update_asset_ref_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
                 log(f"asset_ref [achievement]: ACHIEVEMENT_E_{tgt_upper} already exists. Skipping.")
             else:
                 new_chronicle = max_chronicle + 1
+                f_chron, f_label = branch_ids.foreign_max_suffix("asset_ref.xlsx", ws_main.title, 3, r"(?i)icon_Chronicle(\d+)",
+                                                                 header=branch_ids.header_of(ws_main, 3))
+                if f_chron is not None and f_chron >= new_chronicle:
+                    log(f"[branch IDs] asset_ref icon_Chronicle: {f_label} already uses up to {f_chron}; "
+                        f"using {f_chron + 1} instead of {new_chronicle}.")
+                    new_chronicle = f_chron + 1
                 # Insert after the last achievement row (find //通用活动商店 section)
                 insert_after = achieve_src_row
                 for r in range(achieve_src_row + 1, ws_main.max_row + 1):
@@ -4862,6 +4878,17 @@ def update_store_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
                             except (ValueError, TypeError):
                                 pass
                     
+                    # Other branches may have extended this same section: continue after their IDs too,
+                    # staying below the first ID of the next section.
+                    sec_ids = [n for n in (branch_ids.to_int(ws_r.cell(r, 1).value) for r in range(section_start, section_end + 1))
+                               if n is not None]
+                    next_section_id = next((n for n in (branch_ids.to_int(ws_r.cell(r, 1).value)
+                                                        for r in range(section_end + 1, ws_r.max_row + 1))
+                                            if n is not None and n > max_id), None)
+                    max_id = branch_ids.bump(max_id + 1, "store.xlsx", ws_r.title, 1, branch_ids.header_of(ws_r, 1),
+                                             lo=min(sec_ids) if sec_ids else max_id, hi=next_section_id,
+                                             what="store_recharge ID (event section)") - 1
+
                     # Insert right after last data row in the event section.
                     # This is NOT the end of the sheet — a shared template section
                     # (e.g. "// 活动进度礼包 - A") follows immediately, so existing
@@ -5009,6 +5036,8 @@ def update_store_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
                         if num < EVENT_GIFT_ID_CEILING and num > max_gift_id:
                             max_gift_id = num
 
+                    max_gift_id = branch_ids.bump(max_gift_id + 1, "store.xlsx", ws_g.title, 1, branch_ids.header_of(ws_g, 1),
+                                                  hi=EVENT_GIFT_ID_CEILING, what="recommend_gift event gift ID") - 1
                     clash = [max_gift_id + 1 + i for i in range(len(old_gift_ids))
                              if max_gift_id + 1 + i in all_gift_ids]
                     if clash:
@@ -5399,7 +5428,7 @@ def update_pack_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
                 insert_row = r + 1
                 break
                 
-        next_id = max_id + 1
+        next_id = branch_ids.bump(max_id + 1, "pack.xlsx", ws.title, 1, branch_ids.header_of(ws, 1), what="pack ID")
         for i, src_r in enumerate(src_rows):
             new_id = next_id + i
             for c in range(1, ws.max_column + 1):
@@ -5583,7 +5612,8 @@ def update_guide_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
                 src_rows = [] # This effectively skips the cloning block below
             
             if src_rows:
-                next_id = max_evt_id + 1
+                next_id = branch_ids.bump(max_evt_id + 1, "guide.xlsx", "guide_section", 1, branch_ids.header_of(ws_sec, 1),
+                                          hi=100000, what="guide_section ID")
                 for i, src_r in enumerate(src_rows):
                     old_id_str = str(ws_sec.cell(src_r, 1).value or "").replace("//", "")
                     if old_id_str.isdigit():
@@ -6000,7 +6030,8 @@ def update_sys_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
             src_ids = [int(float(str(ws_ref.cell(r, 1).value))) for r in src_share_rows]
             wb_ref.close()
 
-            new_first_id = max_share_id + 1
+            new_first_id = branch_ids.bump(max_share_id + 1, "sys.xlsx", "DeepLink", 1, None,
+                                           hi=20000, until="//活动成就", what="sys DeepLink Share ID")
             offset = new_first_id - src_first_id
             
             # Use string versions for broad mapping in the event spreadsheet
@@ -7883,6 +7914,8 @@ def main():
     proj_root = sys.argv[4]
     global WORKSPACE_NAME
     WORKSPACE_NAME = sys.argv[6] if len(sys.argv) > 6 else WORKSPACE_NAME
+    branch_ids.set_active(os.path.join(proj_root, "design", "DesignData", WORKSPACE_NAME, "design"))
+    branch_ids.set_logger(log)
     
     # Optional 5th arg indicating revert mode
     is_revert = True if sys.argv[5] == "1" else False

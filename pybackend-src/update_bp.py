@@ -3,6 +3,7 @@ import os
 import json
 import openpyxl
 from xlsx_safe import load_workbook_frozen
+import branch_ids
 import re
 from datetime import datetime
 
@@ -73,6 +74,17 @@ def main():
         for r in range(4, last_row + 1):
              ws_bp.cell(row=r, column=2).value = False
              
+        branch_ids.set_active(design_path)
+        if cycle_id in branch_ids.foreign_set("battle_pass.xlsx", "battle_pass", 1, header=branch_ids.header_of(ws_bp, 1)):
+            f_max, f_label = branch_ids.foreign_max("battle_pass.xlsx", "battle_pass", 1, header=branch_ids.header_of(ws_bp, 1))
+            print(f"Error: BattlePass cycle {cycle_id} is already used in another branch ({f_label} goes up to {f_max}). "
+                  f"Refresh the tab - nothing was written.")
+            sys.exit(1)
+        # Item and scheme IDs continue after the highest one any branch uses.
+        prev_item_id = branch_ids.bump(prev_item_id + 1, "battle_pass.xlsx", "battle_pass", 9,
+                                       header=branch_ids.header_of(ws_bp, 9), what="battle_pass unlock item ID") - 1
+        prev_item_id = branch_ids.bump(prev_item_id + 1, "item.xlsx", "item", 1, lo=prev_item_id - prev_item_id % 100,
+                                       hi=prev_item_id - prev_item_id % 100 + 100, what="item ID (BP unlock item)") - 1
         new_yymm = get_sequential_yymm(prev_recharge)
         new_row = last_row + 1
         
@@ -93,6 +105,8 @@ def main():
         new_cp_r = last_cp_r + 1
         
         new_scheme_id = int(ws_cp.cell(row=last_cp_r, column=1).value) + 1
+        new_scheme_id = branch_ids.bump(new_scheme_id, "battle_pass.xlsx", sname_cp, 1,
+                                        header=branch_ids.header_of(ws_cp, 1), what="chest_plan scheme ID")
         
         # Duplicate last row as generic template
         for c in range(1, ws_cp.max_column + 1):

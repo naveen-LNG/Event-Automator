@@ -3,6 +3,7 @@ import os
 import json
 import openpyxl
 from xlsx_safe import mini_mgr_columns, mini_mgr_ab_columns
+import branch_ids
 
 def main():
     sys.stdout.reconfigure(encoding='utf-8')
@@ -56,6 +57,18 @@ def main():
         except (ValueError, TypeError):
             continue
             
+    # True max (not just the last row), then past anything another branch/workspace already uses.
+    for r in range(2, ws_data.max_row + 1):
+        n = branch_ids.to_int(ws_data.cell(row=r, column=cols["id"]).value)
+        if n is not None and n > max_id:
+            max_id = n
+    branch_ids.set_active(design_path)
+    f_max, f_label = branch_ids.foreign_max("mini_mgr.xlsx", "活动数据", cols["id"],
+                                            header=branch_ids.header_of(ws_data, cols["id"]))
+    if f_max is not None and f_max > max_id:
+        result["max_id_from"] = f_label
+        result["local_max_id"] = max_id
+        max_id = f_max
     result["max_id"] = max_id
 
     # 2. Build history dict from 活动数据 to find 折扣链ID and 双周活动ID requirement

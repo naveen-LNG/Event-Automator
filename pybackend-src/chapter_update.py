@@ -20,6 +20,7 @@ import traceback
 from pathlib import Path
 
 import openpyxl
+import branch_ids
 
 import chapter_core
 from chapter_core import Cfg
@@ -97,14 +98,24 @@ def _detect_latest_chapter(design_path):
 
     map_id, disp = best
     old_ch = map_id // 1000
+    new_ch = old_ch + 1
+    # Another branch may already have added the next chapter(s): number this one after theirs
+    # (this workspace still clones its own latest chapter, old_ch).
+    branch_ids.set_active(design_path)
+    f_map, f_label = branch_ids.foreign_max("pve_chapter.xlsx", "chapter", 1)
+    other = None
+    if f_map is not None and f_map // 1000 >= new_ch:
+        other = {"chapter": {"local": old_ch, "other": f_map // 1000, "where": f_label}}
+        new_ch = f_map // 1000 + 1
     return {
         "old_chapter": old_ch,
-        "new_chapter": old_ch + 1,
+        "new_chapter": new_ch,
         "display_offset": old_ch - disp,
         "display_old": disp,
-        "display_new": disp + 1,
+        "display_new": disp + (new_ch - old_ch),
+        **({"from_other_branch": other} if other else {}),
         "old_map_id": map_id,
-        "new_map_id": (old_ch + 1) * 1000,
+        "new_map_id": new_ch * 1000,
         "level_range": [(old_ch + 1) * 1000 + 1, (old_ch + 1) * 1000 + 200],
         "steps": [{"key": k, "label": lbl, "needs": STEP_NEEDS.get(k, "")}
                   for k, lbl, _ in STEPS],
@@ -158,7 +169,11 @@ def run_main():
         sim_repeat=payload.get("sim_repeat", 500),
         sim_p_num=payload.get("sim_p_num"),   # unset = decide from the machine
         sim_tag=payload.get("sim_tag", ""),
+        new_ch=payload.get("new_chapter"),
     )
+
+    branch_ids.set_active(str(cfg.design()))
+    branch_ids.set_logger(print)
 
     def log(msg, level="INFO"):
         # Flush per line: main.js streams this straight into the console pane,

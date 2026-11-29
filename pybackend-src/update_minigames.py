@@ -3,6 +3,7 @@ import os
 import json
 import openpyxl
 from xlsx_safe import load_workbook_frozen, mini_mgr_columns, mini_mgr_ab_columns
+import branch_ids
 
 def main():
     sys.stdout.reconfigure(encoding='utf-8')
@@ -47,9 +48,19 @@ def main():
 
     # Rows are hand-editable in the preview, so check them before touching the sheet.
     existing_ids = {str(ws_data.cell(r, cols["id"]).value).strip() for r in range(2, ws_data.max_row + 1)}
+    branch_ids.set_active(os.path.dirname(excel_path))
+    foreign = {}
+    for label, n in branch_ids.foreign_ints("mini_mgr.xlsx", "活动数据", cols["id"],
+                                            header=branch_ids.header_of(ws_data, cols["id"])):
+        foreign.setdefault(n, label)
     for row_data in payload.get('rows', []):
         if str(row_data['id']).strip() in existing_ids:
             print(f"Error: ID {row_data['id']} already exists in 活动数据 — nothing was written.")
+            sys.exit(1)
+        n = branch_ids.to_int(row_data['id'])
+        if n in foreign:
+            print(f"Error: ID {row_data['id']} is already used in {foreign[n]} (活动数据) — it would clash when "
+                  f"merged to trunk. Nothing was written; refresh the tab to get the next free ID.")
             sys.exit(1)
         unknown = [h for h in (row_data.get('ab') or {}) if h not in ab_cols]
         if unknown:

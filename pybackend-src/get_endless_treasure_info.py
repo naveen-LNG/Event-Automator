@@ -4,6 +4,8 @@ import json
 import re
 from datetime import datetime, timedelta
 import openpyxl
+import branch_ids
+branch_ids.set_logger(lambda m: print(m, file=sys.stderr))  # stdout is JSON
 
 # 折扣链数据 (chain data) columns — verified against real production data
 CHAIN_COL_ID = 1
@@ -80,7 +82,11 @@ def main():
         latest_stage_lists = [ws_chain.cell(r, CHAIN_COL_STAGE_LIST).value for r in latest_triplet]
         prev_stage_lists = [ws_chain.cell(r, CHAIN_COL_STAGE_LIST).value for r in prev_triplet]
 
-        next_chain_ids = [int(latest_ids[2]) + 1, int(latest_ids[2]) + 2, int(latest_ids[2]) + 3]
+        branch_ids.set_active(design_path)
+        band = int(latest_ids[2]) - int(latest_ids[2]) % 1000
+        first = branch_ids.bump(int(latest_ids[2]) + 1, "endless_treasure.xlsx", "折扣链数据", CHAIN_COL_ID,
+                                header=branch_ids.header_of(ws_chain, CHAIN_COL_ID), lo=band, hi=band + 1000)
+        next_chain_ids = [first, first + 1, first + 2]
 
         # Find the active (switch=TRUE) recommendation row, or fall back to the
         # most recent by start date if none is currently flagged active.
@@ -116,7 +122,8 @@ def main():
         last_formula = str(ws_rec.cell(active_row, REC_COL_FORMULA).value or "") if active_row else ""
 
         result = {
-            "next_rec_id": max_rec_id + 1,
+            "next_rec_id": branch_ids.bump(int(max_rec_id) + 1, "endless_treasure.xlsx", "折扣链推荐", REC_COL_ID,
+                                           header=branch_ids.header_of(ws_rec, REC_COL_ID), lo=10000, hi=20000),
             "next_chain_ids": next_chain_ids,
             "tier_suffixes": TIER_SUFFIXES,
             "active_rec_row_theme": last_theme,
@@ -129,6 +136,14 @@ def main():
             "next_stage_lists": prev_stage_lists,  # the "other" slot — what the new triplet will clone
             "last_formula_preview": last_formula,
         }
+        moved = {}
+        for key, sheet, col, lo, hi, local in (("next_chain_ids", "折扣链数据", CHAIN_COL_ID, band, band + 1000, int(latest_ids[2])),
+                                               ("next_rec_id", "折扣链推荐", REC_COL_ID, 10000, 20000, int(max_rec_id))):
+            f_max, f_label = branch_ids.foreign_max("endless_treasure.xlsx", sheet, col, lo=lo, hi=hi)
+            if f_max is not None and f_max > local:
+                moved[key] = {"local": local, "other": f_max, "where": f_label}
+        if moved:
+            result["from_other_branch"] = moved
         print(json.dumps(result))
 
     except Exception as e:

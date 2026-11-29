@@ -3,6 +3,7 @@ import os
 import openpyxl
 import json
 import re
+import branch_ids
 
 def main():
     sys.stdout.reconfigure(encoding='utf-8')
@@ -73,6 +74,13 @@ def main():
                 break
         data["last_scheme_id"] = int(ws_cp.cell(row=last_cp_row, column=1).value or 1000)
 
+        branch_ids.set_active(design_path)
+        for key, sheet, ws_h, col in (("last_cycle_id", "festivals_bp", ws_bp, 1), ("last_recommend_id", "festivals_bp", ws_bp, 9),
+                                      ("last_item_id", "扩展表", ws_ext, 5), ("last_scheme_id", "chest_plan", ws_cp, 1)):
+            f_max, f_label = branch_ids.foreign_max("festivals_bp.xlsx", sheet, col, header=branch_ids.header_of(ws_h, col))
+            if f_max is not None and f_max > data[key]:
+                data.setdefault("from_other_branch", {})[key] = {"local": data[key], "other": f_max, "where": f_label}
+                data[key] = f_max
         print(json.dumps(data))
 
     except Exception as e:

@@ -4,6 +4,7 @@ import re
 import json
 import copy as _copy
 from xlsx_safe import load_workbook_frozen
+import branch_ids
 from datetime import datetime, timedelta
 import openpyxl
 
@@ -208,7 +209,12 @@ def update_endless_treasure(design_path, start_date_str, event_name):
                 return False
 
         latest_ids = [int(ws_chain.cell(r, CHAIN_COL_ID).value) for r in latest_triplet]
-        next_chain_ids = [latest_ids[2] + 1, latest_ids[2] + 2, latest_ids[2] + 3]
+        branch_ids.set_active(design_path)
+        band = latest_ids[2] - latest_ids[2] % 1000
+        first = branch_ids.bump(latest_ids[2] + 1, "endless_treasure.xlsx", "折扣链数据", CHAIN_COL_ID,
+                                header=branch_ids.header_of(ws_chain, CHAIN_COL_ID), lo=band, hi=band + 1000,
+                                what="折扣链数据 event chain ID")
+        next_chain_ids = [first, first + 1, first + 2]
 
         # Clone the OTHER slot's most recent triplet (2 back) — that's the
         # template for the new one, since slots alternate every window.
@@ -275,7 +281,9 @@ def update_endless_treasure(design_path, start_date_str, event_name):
             idv = ws_rec.cell(r, REC_COL_ID).value
             if isinstance(idv, (int, float)) and idv > max_rec_id:
                 max_rec_id = idv
-        new_rec_id = max_rec_id + 1
+        new_rec_id = branch_ids.bump(int(max_rec_id) + 1, "endless_treasure.xlsx", "折扣链推荐", REC_COL_ID,
+                                     header=branch_ids.header_of(ws_rec, REC_COL_ID), lo=10000, hi=20000,
+                                     what="折扣链推荐 event recommend ID")
 
         theme_tag = f"{start_date.strftime('%Y%m')}{re.sub(r'[^a-zA-Z0-9]', '', event_name).lower()}"
 

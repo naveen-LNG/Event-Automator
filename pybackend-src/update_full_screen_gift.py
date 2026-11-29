@@ -3,6 +3,7 @@ import os
 import json
 import copy as _copy
 from xlsx_safe import load_workbook_frozen
+import branch_ids
 from datetime import datetime, timedelta
 from get_full_screen_gift_info import find_cols, SLOT_FULL_SCREEN_GIFT
 
@@ -106,7 +107,12 @@ def update_full_screen_gift(design_path, start_date_str, duration_days=None):
                 return True
 
         # IDs are banded per slot (185xx = slot 16): continue this band, skip any taken ID.
-        new_id = max_slot_id + 1
+        # Continue after the slot band's highest ID in ANY branch/workspace, and skip ids taken anywhere.
+        branch_ids.set_active(os.path.dirname(os.path.abspath(file_path)))
+        band = max_slot_id - max_slot_id % 100
+        new_id = branch_ids.bump(max_slot_id + 1, "store.xlsx", "recommend_gift", COL_ID, header=branch_ids.header_of(ws, COL_ID),
+                               lo=band, hi=band + 100, what="recommend_gift Full Screen Gift ID")
+        all_ids |= branch_ids.foreign_set("store.xlsx", "recommend_gift", COL_ID, header=branch_ids.header_of(ws, COL_ID))
         while new_id in all_ids:
             new_id += 1
         new_start = start_date

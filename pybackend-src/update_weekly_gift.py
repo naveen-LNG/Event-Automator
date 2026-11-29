@@ -3,6 +3,7 @@ import os
 import json
 import openpyxl
 from xlsx_safe import load_workbook_frozen
+import branch_ids
 import copy as _copy
 from datetime import datetime, timedelta
 
@@ -23,6 +24,34 @@ def copy_cell_format(src_cell, dst_cell):
 
 def parse_dt(s):
     return datetime.strptime(str(s).strip(), "%Y-%m-%d %H:%M:%S")
+
+
+def other_branch_weeks():
+    """{week start 'YYYY-MM-DD': (id, label)} from weekly_gift in every other branch/workspace.
+
+    The grid is one shared calendar: a week another branch already added must keep THAT branch's ID
+    here too, otherwise trunk would get the same week twice after the merge."""
+    weeks = {}
+    for label, d in branch_ids.design_dirs().items():
+        p = os.path.join(d, "store.xlsx")
+        if not os.path.isfile(p):
+            continue
+        try:
+            wb = openpyxl.load_workbook(p, read_only=True, data_only=True)
+        except Exception:
+            continue
+        try:
+            if "weekly_gift" in wb.sheetnames:
+                for row in wb["weekly_gift"].iter_rows(min_row=2, max_col=4, values_only=True):
+                    n = branch_ids.to_int(row[0])
+                    start = row[3]
+                    if n is None or start is None:
+                        continue
+                    key = start.strftime("%Y-%m-%d") if hasattr(start, "strftime") else str(start)[:10]
+                    weeks.setdefault(key, (n, label))
+        finally:
+            wb.close()
+    return weeks
 
 
 def update_weekly_gift(design_path, event_id, start_time, end_time):
@@ -103,12 +132,26 @@ def update_weekly_gift(design_path, event_id, start_time, end_time):
         # --- Extend the gapless weekly grid if the event runs past it ---
         new_rows_added = 0
         cur_id = last_id
+        branch_ids.set_active(design_path)
+        other_weeks = other_branch_weeks()
+        other_max = max((n for n, _ in other_weeks.values()), default=None)
         cur_row = last_row
         cursor_start = last_end + timedelta(seconds=1)
         while last_end < evt_end:
             row_start = cursor_start
             row_end = row_start + timedelta(days=7, seconds=-1)
             cur_id += 1
+            same_week = other_weeks.get(row_start.strftime("%Y-%m-%d"))
+            if same_week:
+                if same_week[0] != cur_id:
+                    print(f"[branch IDs] weekly_gift: week {row_start:%Y-%m-%d} already exists in {same_week[1]} "
+                          f"as ID {same_week[0]}; using that ID so the merge doesn't duplicate the week.")
+                cur_id = same_week[0]
+            elif other_max is not None and cur_id <= other_max:
+                print(f"[branch IDs] weekly_gift: another branch already uses IDs up to {other_max}; "
+                      f"using {other_max + 1} instead of {cur_id}.")
+                cur_id = other_max + 1
+                other_max = cur_id
             cur_row += 1
 
             for c in range(1, ws.max_column + 1):

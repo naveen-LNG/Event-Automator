@@ -43,6 +43,15 @@
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
   // ---------------- Console log ----------------
+  // Getters report IDs that another branch/workspace already uses (branch_ids.py); say so, because
+  // the "next" values shown then skip past this workspace's own last row on purpose.
+  function logOtherBranchIds(data) {
+    const moved = (data && data.from_other_branch) || {};
+    for (const [key, m] of Object.entries(moved)) {
+      log(`  ${key}: ${m.where} already uses up to ${m.other} (this workspace: ${m.local}) - continuing after it so branches don't clash on merge.`);
+    }
+  }
+
   function log(msg, cls) {
     const view = $('#console-scrollview');
     const line = document.createElement('div');
@@ -1018,7 +1027,7 @@
     };
     generatedMinigameRows.forEach((r, i) => {
       const n = i + 1;
-      if (!Number.isInteger(r.id) || r.id <= cachedMinigames.max_id) { problems.push(`Row ${n}: ID must be a whole number above ${cachedMinigames.max_id} (the sheet's last ID)`); mark(i, 'id'); }
+      if (!Number.isInteger(r.id) || r.id <= cachedMinigames.max_id) { problems.push(`Row ${n}: ID must be a whole number above ${cachedMinigames.max_id} (the highest ID in any branch)`); mark(i, 'id'); }
       else if (seen.has(r.id)) { problems.push(`Row ${n}: ID ${r.id} is used twice`); mark(i, 'id'); }
       seen.add(r.id);
       if (!r.minigame) { problems.push(`Row ${n}: pick a minigame`); mark(i, 'minigame'); }
@@ -1050,7 +1059,8 @@
       const data = JSON.parse(res.stdout);
       if (data.error) { log(`Error: ${data.error}`, 'console-log-error'); toast('Could not load mini_mgr.xlsx for this branch/workspace.', 'error'); return; }
       cachedMinigames = data;
-      log(`Loaded ${data.minigames.length} minigames. Max ID: ${data.max_id}`);
+      log(`Loaded ${data.minigames.length} minigames. Max ID: ${data.max_id}` +
+          (data.max_id_from ? ` (from ${data.max_id_from}; this workspace's last is ${data.local_max_id}) - new IDs continue after it so branches don't clash on merge.` : ''));
       const preview = $('#minigame-next-set-preview');
       if (preview && data.next_set_template) preview.textContent = data.next_set_template.map(t => t.name).join(' → ');
     } catch (e) {
@@ -1169,6 +1179,7 @@
       cachedBP = JSON.parse(res.stdout);
       if (cachedBP.error) { log(`Error: ${cachedBP.error}`, 'console-log-error'); toast('Could not load battle_pass.xlsx for this branch/workspace.', 'error'); cachedBP = null; return; }
       log(`BP metadata loaded. Last Cycle: ${cachedBP.last_cycle_id}`);
+      logOtherBranchIds(cachedBP);
       updateBPPreview();
     } catch (e) {
       log(`Error parsing BP JSON: ${e.message}`, 'console-log-error');
@@ -1255,6 +1266,7 @@
     try {
       cachedHBP = JSON.parse(res.stdout);
       log('Holiday BP metadata loaded.');
+      logOtherBranchIds(cachedHBP);
       updateHBPPreview();
     } catch (e) {
       log(`Error parsing HBP metadata: ${e.message}`, 'console-log-error');
@@ -1707,6 +1719,7 @@
       cachedFSG = JSON.parse(res.stdout);
       if (cachedFSG.error) { log(`Error: ${cachedFSG.error}`, 'console-log-error'); toast(cachedFSG.error, 'error'); cachedFSG = null; return; }
       log(`Full Screen Gift metadata loaded. Next ID: ${cachedFSG.next_id}`);
+      logOtherBranchIds(cachedFSG);
       if (!$('#fsg-start-date').value && cachedFSG.suggested_next_start) {
         $('#fsg-start-date').value = cachedFSG.suggested_next_start;
       }
@@ -1791,6 +1804,7 @@
       cachedEndlessTreasure = JSON.parse(res.stdout);
       if (cachedEndlessTreasure.error) { log(`Error: ${cachedEndlessTreasure.error}`, 'console-log-error'); toast(cachedEndlessTreasure.error, 'error'); cachedEndlessTreasure = null; return; }
       log(`Endless Treasure metadata loaded. Next chain IDs: ${cachedEndlessTreasure.next_chain_ids}`);
+      logOtherBranchIds(cachedEndlessTreasure);
       if (!$('#et-start-date').value && cachedEndlessTreasure.suggested_next_start) {
         $('#et-start-date').value = cachedEndlessTreasure.suggested_next_start;
       }
@@ -1885,6 +1899,7 @@
         return;
       }
       log(`Chapter info loaded. Current chapter ${cachedChapter.display_old} -> new ${cachedChapter.display_new} (map id ${cachedChapter.new_map_id}).`);
+      logOtherBranchIds(cachedChapter);
       renderChapter();
     } catch (e) {
       log(`Error parsing Chapter JSON: ${e.message}`, 'console-log-error');
@@ -1985,6 +2000,7 @@
       payload: {
         workspace: cfg.activeWorkspace,
         old_chapter: c.old_chapter,
+        new_chapter: c.new_chapter,
         display_offset: c.display_offset,
         steps,
         sim_path: cfg.chapterSimPath || '',

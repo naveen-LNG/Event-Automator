@@ -3,6 +3,8 @@ import os
 import json
 from datetime import datetime, timedelta
 import openpyxl
+import branch_ids
+branch_ids.set_logger(lambda m: print(m, file=sys.stderr))  # stdout is JSON
 
 SLOT_FULL_SCREEN_GIFT = "16"  # 栏位归属 value for 全屏礼包
 
@@ -81,9 +83,18 @@ def main():
             print(json.dumps({"error": "No existing slot-16 (Full Screen Gift) rows found in recommend_gift to use as a template."}))
             sys.exit(1)
 
-        next_id = max_slot_id + 1
+        # Continue after the slot band's highest ID in ANY branch/workspace, and skip ids taken anywhere.
+        branch_ids.set_active(os.path.dirname(os.path.abspath(file_path)))
+        band = max_slot_id - max_slot_id % 100
+        next_id = branch_ids.bump(max_slot_id + 1, "store.xlsx", "recommend_gift", COL_ID, header=branch_ids.header_of(ws, COL_ID),
+                               lo=band, hi=band + 100, what="recommend_gift Full Screen Gift ID")
+        all_ids |= branch_ids.foreign_set("store.xlsx", "recommend_gift", COL_ID, header=branch_ids.header_of(ws, COL_ID))
         while next_id in all_ids:
             next_id += 1
+        f_max, f_label = branch_ids.foreign_max("store.xlsx", "recommend_gift", COL_ID, header=branch_ids.header_of(ws, COL_ID),
+                                                lo=band, hi=band + 100)
+        other_branch = ({"next_id": {"local": max_slot_id, "other": f_max, "where": f_label}}
+                        if f_max is not None and f_max > max_slot_id else None)
 
         last_end = parse_dt(ws.cell(last_row, COL_END).value)
         window_days = (last_end - last_start).days + 1 if last_end else 6
@@ -98,6 +109,8 @@ def main():
             # instances (18502-18514) — pure UI suggestion, user can override.
             "suggested_next_start": (last_start + timedelta(days=14)).strftime("%Y-%m-%d") if last_start else None,
         }
+        if other_branch:
+            result["from_other_branch"] = other_branch
         print(json.dumps(result))
 
     except Exception as e:
