@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('api', {
   bpCommit: (params) => ipcRenderer.invoke('bp:commit', params),
   hbpGet: (params) => ipcRenderer.invoke('hbp:get', params),
   hbpCommit: (params) => ipcRenderer.invoke('hbp:commit', params),
+  albumGet: (params) => ipcRenderer.invoke('album:get', params),
+  albumRun: (params) => ipcRenderer.invoke('album:run', params),
   decoShopCommit: (params) => ipcRenderer.invoke('decoshop:commit', params),
   robotPvpCommit: (params) => ipcRenderer.invoke('robotpvp:commit', params),
   residentTaskCommit: (params) => ipcRenderer.invoke('residenttask:commit', params),

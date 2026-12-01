@@ -166,6 +166,12 @@ def main():
     elif script == "xlsx_merge":
         import xlsx_merge
         xlsx_merge.main()
+    elif script == "get_card_collection_info":
+        import card_collection_plan
+        card_collection_plan.main()
+    elif script == "update_card_collection":
+        import update_card_collection
+        update_card_collection.main()
     else:
         print(f"Unknown script: {script}")
         sys.exit(1)

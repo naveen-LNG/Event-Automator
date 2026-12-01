@@ -13,6 +13,8 @@
   let cachedTrivia = null;
   let cachedEndlessTreasure = null;
   let cachedChapter = null;
+  let cachedAlbum = null;
+  let albumDryKey = '';      // inputs of the last clean dry run; Apply needs the same
   let ideationThemes = null;
   let ideationDraftPaths = [];
   let ideationSelectedIndex = -1;
@@ -159,6 +161,7 @@
     if (viewId === 'trivia-challenge-view') loadTrivia();
     if (viewId === 'endless-treasure-view') loadEndlessTreasure();
     if (viewId === 'chapter-view') loadChapter();
+    if (viewId === 'album-collection-view') loadAlbum();
     if (viewId === 'xlsx-merge-view') loadXlsxMergeDefaults();
     if (viewId === 'profile-view') refreshProfiles();
     if (viewId === 'sprint-view' && !sprintData) loadSprintBoard();
@@ -175,6 +178,11 @@
     else if (currentView === 'trivia-challenge-view') await loadTrivia(true);
     else if (currentView === 'endless-treasure-view') await loadEndlessTreasure(true);
     else if (currentView === 'chapter-view') await loadChapter(true);
+    else if (currentView === 'album-collection-view') {
+      albumReset();
+      $('#album-weeks').value = ''; $('#album-event-starts').value = '';
+      await loadAlbum(true);
+    }
     else if (currentView === 'xlsx-merge-view') await loadXlsxMergeDefaults(true);
   }
 
@@ -1869,6 +1877,136 @@
       toast('Commit failed: ' + res.output, 'error');
     }
   });
+
+  // ---------------- Album Collection tab ----------------
+  // Plan (IDs + dates) comes from get_card_collection_info; Dry Run runs the whole writer
+  // in memory; Apply reruns it with --apply, only for the inputs of a clean dry run.
+  function albumInputs() {
+    const weeks = parseInt($('#album-weeks').value, 10) || null;
+    const raw = $('#album-event-starts').value.split(/[,\s]+/).filter(Boolean);
+    return { weeks, eventStarts: raw.length ? raw : null, calcPath: cfg.albumCalcPath || '' };
+  }
+
+  function albumKey(i) {
+    return JSON.stringify([cfg.activeBranch, cfg.activeWorkspace, i.calcPath, i.weeks, i.eventStarts]);
+  }
+
+  function albumReset() {
+    albumDryKey = '';
+    $('#album-apply-btn').disabled = true;
+  }
+
+  function showAlbumPlan(p) {
+    $('#album-cycle').textContent = `${p.after_cycle} → ${p.cycle_id}`;
+    $('#album-dates').textContent = `${p.cycle_start.slice(0, 10)} → ${p.cycle_end.slice(0, 10)}`;
+    const ids = Object.values(p.pack_ids);
+    $('#album-packs').textContent = ids.length ? `${ids[0]}…${ids[ids.length - 1]} (${ids.length})` : '...';
+    $('#album-token').textContent = `${p.token_item.old} → ${p.token_item.new}`;
+    const lines = [
+      'Packs: ' + Object.entries(p.pack_ids).map(([o, n]) => `${o}→${n}`).join('  '),
+      'Event starts: ' + p.event_starts.join(', '),
+      'refresh_by_day: ' + Object.entries(p.refresh_by_day).map(([k, v]) => `${k} ${v}`).join(' | '),
+      'recommend_gift:',
+      ...Object.entries(p.recommend_gift).map(([k, [s, e]]) => `  ${k}  ${s} → ${e}`),
+      ...(p.warnings || []).map(w => '⚠ ' + w),
+    ];
+    $('#album-plan-detail').textContent = lines.join('\n');
+  }
+
+  async function loadAlbum(force) {
+    $('#album-calc-path').value = cfg.albumCalcPath || '';
+    if (cachedAlbum && !force) { showAlbumPlan(cachedAlbum); return; }
+    cachedAlbum = null;
+    const root = activeBranchRoot();
+    if (!root) { log('Cannot load Album Collection: branch path not set.', 'console-log-error'); return; }
+    const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
+    const i = albumInputs();
+    log('Planning the next card collection cycle...');
+    const res = await window.api.albumGet({ designPath, weeks: i.weeks, eventStarts: i.eventStarts });
+    if (!res.success) { log(`Album plan failed: ${res.output}`, 'console-log-error'); toast('Could not plan the next cycle: ' + res.output, 'error'); return; }
+    try {
+      cachedAlbum = JSON.parse(res.stdout);
+    } catch (e) { log(`Error parsing album plan: ${e.message}`, 'console-log-error'); return; }
+    if (!$('#album-weeks').value) $('#album-weeks').value = cachedAlbum.weeks;
+    if (!$('#album-event-starts').value) $('#album-event-starts').value = cachedAlbum.event_starts.join(', ');
+    log(`Album plan: cycle ${cachedAlbum.cycle_id}, ${cachedAlbum.cycle_start} → ${cachedAlbum.cycle_end}.`);
+    (cachedAlbum.warnings || []).forEach(w => log('  ' + w));
+    showAlbumPlan(cachedAlbum);
+  }
+
+  ['#album-weeks', '#album-event-starts'].forEach(s => $(s).addEventListener('input', albumReset));
+  $('#album-refresh-btn').addEventListener('click', () => { albumReset(); loadAlbum(true); });
+
+  $('#album-browse-btn').addEventListener('click', async () => {
+    const picked = await window.api.browseFile({
+      startPath: cfg.albumCalcPath,
+      filters: [{ name: 'Excel Workbook', extensions: ['xlsx'] }]
+    });
+    if (picked) {
+      cfg.albumCalcPath = picked;
+      $('#album-calc-path').value = picked;
+      albumReset();
+      await window.api.saveConfig({ albumCalcPath: picked });
+    }
+  });
+
+  function showAlbumResult(r, mode) {
+    const lines = [];
+    for (const [book, ops] of Object.entries(r.books || {})) {
+      lines.push(book);
+      ops.forEach(o => lines.push('  ' + o));
+    }
+    const left = Object.entries(r.per_event_left || {});
+    if (left.length) {
+      lines.push('', 'Left alone (live / per-event rows, new rows come from their own tabs):');
+      left.forEach(([k, n]) => lines.push(`  ${k}: ${n} cells`));
+    }
+    (r.warnings || []).forEach(w => lines.push('⚠ ' + w));
+    if (r.backup_dir) lines.push('', 'Backups: ' + r.backup_dir);
+    lines.push('', 'Next: ' + (r.next || []).join('; '));
+    $('#album-result-mode').textContent = mode;
+    $('#album-result').textContent = lines.join('\n');
+    $('#album-result-card').classList.remove('xm-hidden');
+  }
+
+  async function runAlbum(apply) {
+    const i = albumInputs();
+    if (!i.calcPath) { toast('Browse for the calculation workbook first.', 'error'); return; }
+    if (i.eventStarts && i.eventStarts.length !== 4) { toast('Event starts needs exactly 4 dates.', 'error'); return; }
+    if (apply && albumKey(i) !== albumDryKey) { toast('Inputs changed since the dry run — run it again first.', 'error'); return; }
+    if (apply && !confirm('Write the new card collection cycle into this workspace\'s workbooks?\n\nThe workbooks are backed up first; nothing is committed.')) return;
+    const root = activeBranchRoot();
+    const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
+    const btn = apply ? $('#album-apply-btn') : $('#album-dry-btn');
+    const label = btn.textContent;
+    btn.disabled = true; btn.textContent = apply ? 'Applying...' : 'Running (about a minute)...';
+    log(apply ? 'Applying the card collection cycle...' : 'Dry run: card collection cycle (nothing is saved)...');
+    const res = await window.api.albumRun({ designPath, calcPath: i.calcPath, weeks: i.weeks, eventStarts: i.eventStarts, apply });
+    btn.textContent = label; btn.disabled = false;
+    let r = null;
+    try { r = res.success ? JSON.parse(res.stdout) : null; } catch (e) { /* reported below */ }
+    if (!r) {
+      log(`Album ${apply ? 'apply' : 'dry run'} failed: ${res.output}`, 'console-log-error');
+      toast((apply ? 'Apply' : 'Dry run') + ' failed: ' + res.output, 'error');
+      albumReset();
+      return;
+    }
+    showAlbumResult(r, apply ? 'applied' : 'dry run');
+    if (apply) {
+      log('Album Collection applied. Review svn diff, then run coder_convert.', 'console-log-success');
+      toast('New card collection cycle written. Review and convert before committing.', 'success');
+      albumReset();
+      cachedAlbum = null;
+      $('#album-weeks').value = ''; $('#album-event-starts').value = '';   // next cycle re-plans fresh
+      await loadAlbum(true);
+    } else {
+      albumDryKey = albumKey(i);
+      $('#album-apply-btn').disabled = false;
+      log('Album dry run clean — Apply is unlocked.', 'console-log-success');
+    }
+  }
+  $('#album-dry-btn').addEventListener('click', () => runAlbum(false));
+  $('#album-apply-btn').addEventListener('click', () => runAlbum(true));
 
   // ---------------- Chapter Update tab ----------------
   // Chapter numbers are DETECTED, never typed: pve_chapter.xlsx's chapter sheet

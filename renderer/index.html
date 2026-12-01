@@ -87,6 +87,10 @@
         <span class="icon-chip chip-lime"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H19v18H6.5A2.5 2.5 0 0 0 4 22z"/><path d="M9 7h6M9 11h6"/></svg></span>
         <span class="btn-text">Chapter Update</span>
       </button>
+      <button class="menu-btn chip-violet" data-view="album-collection-view" data-rank="A" title="Album Collection">
+        <span class="icon-chip chip-violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="12" height="16" rx="2"/><path d="M9 3h10a2 2 0 0 1 2 2v12"/><path d="M7 10h4M7 14h4"/></svg></span>
+        <span class="btn-text">Album Collection</span>
+      </button>
         </div>
       </div>
 
@@ -615,6 +619,75 @@
           <button id="et-refresh-btn" class="secondary-btn">Refresh Preview</button>
           <button id="et-execute-btn" class="primary-btn">Commit Endless Treasure</button>
         </div>
+      </div>
+    </section>
+
+    <!-- ALBUM COLLECTION VIEW -->
+    <section id="album-collection-view" class="main-container view" data-accent="violet" aria-labelledby="album-heading">
+      <div class="header-section">
+        <span class="view-glyph" aria-hidden="true">♣</span>
+        <span class="view-eyebrow">Regular Update</span>
+        <h1 id="album-heading" class="header-title">Album Collection (集卡周期)</h1>
+        <p class="header-subtitle">Rolls the card collection forward one cycle: new cycle row, card packs and shop token, calc blocks, gift windows, refresh times, and every reward that hands out this cycle's packs.</p>
+      </div>
+
+      <details class="stacked-card info-disclosure as-card">
+        <summary>
+          <span class="info-disclosure-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg></span>
+          <span>What this tab does — and what stays manual</span>
+          <svg class="info-disclosure-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+        </summary>
+        <div class="info-disclosure-body">
+          <p class="settings-hint">
+            <strong>Before:</strong> tune the calculation workbook (live data in B5:F10, the ratios, the shop limits in Double field Z5:AD14,
+            BB7:CE41 until BB49:CE49 hits the target) and <strong>save it in Excel</strong> — this tab copies its saved results, it never recalculates.
+          </p>
+          <p class="settings-hint">
+            <strong>Writes:</strong> card_collection (cycle row, 8 packs, 抽卡_新旧 / 效率区间 / 新卡卡包修正 / 卡包商店), item (packs + shop token),
+            difficulty_control (active_level_v2, refresh_by_day), store/recommend_gift windows, and the rewards reused every cycle
+            (pack, event_stage_reward, store_package, endless_treasure, resident_task, big_wheel_draw, sky_island, merge_mini).
+            Pack aliases move to the new prefix (<code>2611四星卡包 → 2701四星卡包</code>); IDs come from every branch so nothing clashes.
+          </p>
+          <p class="settings-hint">
+            <strong>Left alone:</strong> rows of events and pass seasons that are still live (events, per-event packs, battle_pass chests, event workbooks).
+            Those get the new packs when their own tabs create the new rows. Formula cells in the written workbooks are saved as their values.
+          </p>
+        </div>
+      </details>
+
+      <div class="stacked-card">
+        <h2 class="card-title">New Cycle</h2>
+        <div class="form-row"><label class="form-label" for="album-calc-path">Calc workbook</label>
+          <input type="text" id="album-calc-path" class="text-input mono" readonly placeholder="Card collection system YYYYMM-N weeks-double field.xlsx" />
+          <button id="album-browse-btn" class="secondary-btn small">Browse</button></div>
+        <div class="form-row"><label class="form-label" for="album-weeks">Weeks</label><input type="number" id="album-weeks" class="text-input mono" min="4" max="12" /></div>
+        <div class="form-row"><label class="form-label" for="album-event-starts">Event starts</label><input type="text" id="album-event-starts" class="text-input mono" placeholder="yyyy-mm-dd, yyyy-mm-dd, yyyy-mm-dd, yyyy-mm-dd" /></div>
+        <p class="settings-hint">Event starts are read from events.xlsx where the events already exist; the rest are guessed 14 days apart — check them against the event calendar.</p>
+      </div>
+
+      <div class="stacked-card">
+        <h2 class="card-title">Plan</h2>
+        <div class="preview-grid four">
+          <div class="preview-cell"><span class="preview-label">Cycle</span><span id="album-cycle" class="preview-value">...</span></div>
+          <div class="preview-cell"><span class="preview-label">Start → End</span><span id="album-dates" class="preview-value">...</span></div>
+          <div class="preview-cell"><span class="preview-label">Card packs</span><span id="album-packs" class="preview-value">...</span></div>
+          <div class="preview-cell"><span class="preview-label">Shop token item</span><span id="album-token" class="preview-value">...</span></div>
+        </div>
+        <pre class="xm-pre" id="album-plan-detail"></pre>
+        <div class="board-divider"></div>
+        <div class="execution-footer" style="justify-content:space-between;">
+          <button id="album-refresh-btn" class="secondary-btn">Refresh Plan</button>
+          <span>
+            <button id="album-dry-btn" class="secondary-btn">Dry Run</button>
+            <button id="album-apply-btn" class="primary-btn" disabled>Apply</button>
+          </span>
+        </div>
+        <p class="settings-hint">Apply unlocks after a dry run with the same inputs. It needs svn locks on every workbook it writes, backs them up to %TEMP%\EventAutomator_backups first, and never commits — review with <code>svn diff</code>, run <code>coder_convert</code> (plus the server convert for difficulty_control), then commit.</p>
+      </div>
+
+      <div class="stacked-card xm-hidden" id="album-result-card">
+        <h2 class="card-title">Result <span id="album-result-mode" class="xm-mode"></span></h2>
+        <pre class="xm-pre" id="album-result"></pre>
       </div>
     </section>
 

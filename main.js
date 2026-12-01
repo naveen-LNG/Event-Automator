@@ -123,6 +123,8 @@ function loadConfig() {
     ollamaBaseUrl: '',
     ollamaModel: 'qwen3:32b',
     robotCalcPath: '',
+    // Card collection calc workbook (common/designdoc/数值规划/…/Card collection system *.xlsx).
+    albumCalcPath: '',
     // Blank = derive from the active branch (<branch>/develop/tools/RunCardEx2).
     // Only set when the simulation output lives somewhere else on this machine.
     chapterSimPath: '',
@@ -709,6 +711,25 @@ ipcMain.handle('hbp:commit', async (evt, { designPath, payload }) => {
   const tmp = tempJsonFile('hbp_payload');
   fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
   return runPython('update_hbp', [designPath, tmp]);
+});
+
+// Album (card) collection cycle. args: weeks / event starts (yyyy-mm-dd x4) are optional
+// overrides; run without apply is the dry run (all edits in memory, nothing saved).
+function albumArgs({ weeks, eventStarts }) {
+  const a = [];
+  if (weeks) a.push('--weeks', String(weeks));
+  if (eventStarts && eventStarts.length) a.push('--event-starts', eventStarts.join(','));
+  return a;
+}
+
+ipcMain.handle('album:get', async (evt, { designPath, weeks, eventStarts }) => {
+  return runPython('get_card_collection_info', [designPath, ...albumArgs({ weeks, eventStarts })]);
+});
+
+ipcMain.handle('album:run', async (evt, { designPath, calcPath, weeks, eventStarts, apply }) => {
+  const args = [designPath, calcPath, ...albumArgs({ weeks, eventStarts })];
+  if (apply) args.push('--apply');
+  return runPython('update_card_collection', args);
 });
 
 ipcMain.handle('decoshop:commit', async (evt, { designPath, payload }) => {
