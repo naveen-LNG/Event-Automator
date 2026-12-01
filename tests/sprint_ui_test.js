@@ -7,10 +7,15 @@ function assert(c, m) { if (!c) { console.error('FAIL: ' + m); process.exitCode 
 
 // --- get genuine backend output ---
 const PY = path.resolve(__dirname, '..', 'pybackend_dist', 'python');
+// The SkipBo checkout this machine reads design data from (moved from C:\SkipBo once already).
+const SKIPBO_ROOT = process.env.EA_SKIPBO_ROOT || String.raw`D:\Work\SkipBo`;
+const BRANCH = path.join(SKIPBO_ROOT, 'branches', 'Misc');
+const DESIGN = path.join(BRANCH, 'design', 'DesignData', 'WorkSpcae_Design', 'design');
+assert(fs.existsSync(DESIGN), `design folder not found: ${DESIGN} (set EA_SKIPBO_ROOT)`);
 const payload = path.join(PY, '_uitest_payload.json');
 fs.writeFileSync(payload, JSON.stringify({
   roadmap_path: path.resolve(__dirname, '..', 'ideationData', 'Roadmap', 'Roadmap.xlsx'),
-  design_path: String.raw`C:\SkipBo\branches\Misc\design\DesignData\WorkSpcae_Design\design`,
+  design_path: DESIGN,
   year_hint: 2026
 }));
 const out = cp.execFileSync(path.join(PY, 'python.exe'),
@@ -62,19 +67,19 @@ const document = {
 
 const api = new Proxy({
   onLogLine: () => {},
-  getConfig: async () => ({ cfg: { branchPaths:{trunk:'C:\\SkipBo\\branches\\Misc'}, activeBranch:'trunk',
+  getConfig: async () => ({ cfg: { branchPaths:{trunk:BRANCH}, activeBranch:'trunk',
       activeWorkspace:'WorkSpcae_Design', anthropicApiKey:'', ollamaBaseUrl:'', ollamaModel:'q',
       unityExePath:'', robotCalcPath:'', ideationDataPath:'', authorId:'AzureAD\\N', authorName:'N',
       avatarColor:'', avatarImage:'' },
     branchKeys:['trunk'], workspaces:['WorkSpcae_Design'], defaults:{trunk:''}, pipelineSteps:[] }),
   ideationDataFolderInfo: async () => ({ root:'', isDefault:true, exists:false, templatesFound:false }),
-  resolveDesignPath: async () => String.raw`C:\SkipBo\branches\Misc\design\DesignData\WorkSpcae_Design\design`,
+  resolveDesignPath: async () => DESIGN,
   sprintBoard: async ({ selectedSprint }) => {
     if (!selectedSprint) return { success: true, data: REAL };
     const p2 = path.join(PY, '_uitest_p2.json');
     fs.writeFileSync(p2, JSON.stringify({
       roadmap_path: path.resolve(__dirname, '..', 'ideationData', 'Roadmap', 'Roadmap.xlsx'),
-      design_path: String.raw`C:\SkipBo\branches\Misc\design\DesignData\WorkSpcae_Design\design`,
+      design_path: DESIGN,
       year_hint: 2026, selected_sprint: selectedSprint }));
     const o = cp.execFileSync(path.join(PY, 'python.exe'), ['pybackend_cli.py','sprint_board','_uitest_p2.json'],
       { cwd: PY, encoding: 'utf-8', maxBuffer: 8*1024*1024 });
