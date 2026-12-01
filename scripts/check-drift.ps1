@@ -1,4 +1,4 @@
-# Compares the live working tree (C:\SkipBo\tools\EventAutomationDesktop and
+# Compares the live working tree (D:\Work\SkipBo\tools\EventAutomationDesktop and
 # the sibling PythonBackend folder) against what's actually committed in this
 # git repo. Run this before every push - the repo has drifted out of sync
 # with the live tool multiple times because changes land directly on the live
@@ -7,19 +7,21 @@
 #
 # Exit code 0 = clean, nothing to sync. Exit code 1 = drift found, listed below.
 #
-# NOTE: the live paths below are hardcoded to this machine's known layout
-# (same assumption make-icon.py already makes). On a machine without that
-# exact layout, this script skips with a warning instead of failing - it's a
-# convenience check for this specific dev setup, not a portable CI gate.
+# NOTE: the live paths below default to this machine's known layout
+# (same assumption make-icon.py already makes); set EA_LIVE_TOOLS to the
+# folder holding EventAutomationDesktop if the tree moves again. On a machine
+# without that layout, this script skips with a warning instead of failing -
+# it's a convenience check for this specific dev setup, not a portable CI gate.
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 
-$liveDesktop = "C:\SkipBo\tools\EventAutomationDesktop"
-$liveBackend = "C:\SkipBo\tools\EventAutomation\PythonBackend"
+$liveTools = if ($env:EA_LIVE_TOOLS) { $env:EA_LIVE_TOOLS } else { "D:\Work\SkipBo\tools" }
+$liveDesktop = Join-Path $liveTools "EventAutomationDesktop"
+$liveBackend = Join-Path $liveTools "EventAutomation\PythonBackend"
 
 if (-not (Test-Path $liveDesktop) -or -not (Test-Path $liveBackend)) {
-    Write-Warning "Live source tree not found at the expected path(s) - skipping drift check (this is expected on any machine other than the primary dev box)."
+    Write-Warning "Live source tree not found under $liveTools - skipping drift check (expected on any machine other than the primary dev box; set EA_LIVE_TOOLS if it moved)."
     exit 0
 }
 
@@ -54,6 +56,11 @@ function Compare-File($relPath, $liveFull, $repoFull) {
     $liveHash = (Get-FileHash $liveFull -Algorithm SHA256).Hash
     $repoHash = (Get-FileHash $repoFull -Algorithm SHA256).Hash
     if ($liveHash -ne $repoHash) {
+        # core.autocrlf rewrites this checkout with CRLF while the live tree keeps LF:
+        # same content, different bytes. Line endings alone are not drift.
+        $liveText = [IO.File]::ReadAllText($liveFull) -replace "`r`n", "`n"
+        $repoText = [IO.File]::ReadAllText($repoFull) -replace "`r`n", "`n"
+        if ($liveText -ceq $repoText) { return }
         if ($normalisedFiles -contains $relPath) {
             # differs only on the known path line? then it is fine
             if ((Get-NormalisedText $liveFull) -eq (Get-NormalisedText $repoFull)) { return }

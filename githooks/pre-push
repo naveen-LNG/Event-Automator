@@ -1,5 +1,5 @@
 #!/bin/sh
-# Blocks `git push` if the live tool (C:\SkipBo\tools\EventAutomationDesktop +
+# Blocks `git push` if the live tool (D:\Work\SkipBo\tools\EventAutomationDesktop +
 # the sibling PythonBackend folder) has diverged from what's committed here.
 # See scripts/check-drift.ps1 for the actual comparison logic and why this
 # exists - the repo has drifted out of sync with the live tool multiple times.
