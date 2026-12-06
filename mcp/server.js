@@ -419,8 +419,128 @@ function textResult(text) {
   return { content: [{ type: 'text', text }] };
 }
 
+// ---------------------------------------------------------------------------
+// Design-data tools: READ-ONLY views of a branch's workbooks, so a Claude
+// session or the team kit can check an event without opening the app. Writes
+// stay in the app, where every change gets a backup and an Undo.
+
+// Branch/workspace resolve like the app: the app's selection unless named.
+function branchWorkspace(args) {
+  const cfg = loadConfig();
+  const branches = cfg.branchPaths || {};
+  const name = args.branch || cfg.activeBranch || 'trunk';
+  const root = branches[name];
+  if (!root) throw new Error(`Unknown branch '${name}'. Configured: ${Object.keys(branches).join(', ') || 'none (set them in the app)'}`);
+  const base = path.join(root, 'design', 'DesignData');
+  let ws = args.workspace || (name === cfg.activeBranch ? cfg.activeWorkspace : '');
+  if (!ws || !fs.existsSync(path.join(base, ws))) {
+    if (args.workspace) throw new Error(`No workspace '${args.workspace}' in ${base}`);
+    ws = ['WorkSpcae_Design', 'WorkSpcae_NE', 'WorkSpcae3'].find(w => fs.existsSync(path.join(base, w)));
+  }
+  if (!ws) throw new Error(`No workspace found in ${base}`);
+  return { branch: name, root, workspace: ws, wsDir: path.join(base, ws), design: path.join(base, ws, 'design') };
+}
+
+const EVENT_NAME = { type: 'string', pattern: '^[A-Za-z]+\\d{4}$', description: 'Event name, e.g. Tiles2701.' };
+const WHERE = {
+  branch: { type: 'string', description: "Branch name from the app's Settings (trunk, Misc, Feature). Default: the app's active branch." },
+  workspace: { type: 'string', description: "DesignData workspace (WorkSpcae3, WorkSpcae_Design, ...). Default: the app's selection." },
+};
+
+function designTools() {
+  return [
+    {
+      name: 'design_lint',
+      description: 'Pre-convert check of a workspace: duplicate keys/aliases, broken refs, bad dates, switch clashes, '
+        + 'filter-map drops; with event (and src) also rows still naming the source event. Read-only. '
+        + "scope 'changed' = workbooks changed in SVN (fast), 'all' = every workbook (~1.5 min).",
+      inputSchema: { type: 'object', properties: { ...WHERE,
+        scope: { type: 'string', enum: ['changed', 'all'], default: 'changed' },
+        files: { type: 'array', items: { type: 'string' }, description: 'Workbook names instead of scope, e.g. ["store.xlsx"].' },
+        event: EVENT_NAME, src: { type: 'string', description: 'Source event the target was cloned from.' } } },
+    },
+    {
+      name: 'event_checklist',
+      description: 'What an event still needs in a branch: every module the previous event of the same type has rows in, '
+        + 'ticked when this event has rows too, plus code folders, sale consts, stage rewards and manual items. Read-only, ~20 s.',
+      inputSchema: { type: 'object', properties: { ...WHERE, event: EVENT_NAME }, required: ['event'] },
+    },
+    {
+      name: 'event_rows',
+      description: "Rows naming an event (its name or 8-digit ID) across the event's workbooks, or the ones listed. "
+        + 'Use it to answer "where is X configured". Read-only; at most 200 rows listed, total always given.',
+      inputSchema: { type: 'object', properties: { ...WHERE, event: EVENT_NAME,
+        files: { type: 'array', items: { type: 'string' }, description: 'Workbooks to search, e.g. ["store.xlsx"]. Default: the checklist set.' } },
+        required: ['event'] },
+    },
+    {
+      name: 'clone_audit',
+      description: 'After running Main Events steps in the app: per step, the rows it added/changed/removed (against its Undo backup) '
+        + 'and flags on those rows - source name, older-clone leftovers, other event IDs, new duplicate keys, recharge rows '
+        + 'without a package. Read-only.',
+      inputSchema: { type: 'object', properties: { branch: WHERE.branch, workspace: WHERE.workspace, target: EVENT_NAME,
+        source: { type: 'string', description: 'Source event of the clone.' }, step: { type: 'integer', description: '0-based step index; default all.' } },
+        required: ['target'] },
+    },
+    {
+      name: 'event_packs_dry_run',
+      description: 'Dry run of the Event Packs tab for an event: the recommend_gift block, A/B/C/D slot, thresholds and condition '
+        + 'changes it WOULD write. Writes nothing; apply it in the app.',
+      inputSchema: { type: 'object', properties: { ...WHERE, event: EVENT_NAME,
+        source: { type: 'string', description: 'Event to clone the packs from. Default: latest event of the same type.' } },
+        required: ['event'] },
+    },
+    {
+      name: 'sprint_status',
+      description: 'Sprint Board: the Feishu roadmap sprint (current by default) against what the branch has configured, per tool tab. Read-only.',
+      inputSchema: { type: 'object', properties: { ...WHERE, sprint: { type: 'string', description: 'Sprint name, e.g. "Dec Event 1".' } } },
+    },
+  ];
+}
+
+function jsonResult(obj) {
+  if (obj.error) throw new Error(obj.error);
+  return { content: [{ type: 'text', text: JSON.stringify(obj, null, 1) }], structuredContent: obj };
+}
+
+async function callDesignTool(name, args) {
+  const w = branchWorkspace(args);
+  const where = { branch: w.branch, workspace: w.workspace };
+  if (name === 'design_lint') {
+    const a = ['--ws', w.wsDir, '--json'];
+    if (args.files && args.files.length) a.push('--files', args.files.join(','));
+    else if (args.scope === 'all') a.push('--all');
+    if (args.event) a.push('--event', args.event);
+    if (args.event && args.src) a.push('--src', args.src);
+    return jsonResult({ ...where, ...await runPythonArgs('design_lint', a) });
+  }
+  if (name === 'event_checklist') return jsonResult({ ...where, ...await runPythonArgs('event_checklist', [w.design, args.event]) });
+  if (name === 'event_rows') {
+    return jsonResult({ ...where, ...await runPythonArgs('event_checklist', ['rows', w.design, args.event, (args.files || []).join(',')]) });
+  }
+  if (name === 'clone_audit') {
+    const a = ['--log-dir', path.join(w.root, 'develop', 'client', 'Skipbo', 'Assets', 'Editor', 'EventAutomation', 'PythonBackend'),
+               '--design', w.design, '--src', args.source || '', '--tgt', args.target];
+    if (Number.isInteger(args.step)) a.push('--step', String(args.step));
+    return jsonResult({ ...where, ...await runPythonArgs('clone_audit', a) });
+  }
+  if (name === 'event_packs_dry_run') {
+    const a = ['run', w.design, '--target', args.event];
+    if (args.source) a.push('--source', args.source);
+    return jsonResult({ ...where, ...await runPythonArgs('event_packs', a) });
+  }
+  if (name === 'sprint_status') {
+    const res = await runPython('sprint_board', { roadmap_path: path.join(dataRoot(), 'Roadmap', 'Roadmap.xlsx'),
+      design_path: w.design, selected_sprint: args.sprint || null });
+    return jsonResult({ ...where, selected: res.selected, current_sprint: res.current_sprint, detail: res.detail,
+                        error: res.error, sprints: (res.sprints || []).map(s => s.name) });
+  }
+  return null;
+}
+
 async function callTool(name, args) {
   args = args || {};
+  if (designTools().some(t => t.name === name)) return callDesignTool(name, args);
 
   if (name === 'list_one_pagers') {
     const dir = path.join(eventsRoot(), args.event_type, 'One-Pager Ideation');
@@ -649,7 +769,7 @@ async function handle(req) {
     };
   }
   if (method === 'tools/list') {
-    return { tools: [...baseTools(), ...saveTools()] };
+    return { tools: [...baseTools(), ...designTools(), ...saveTools()] };
   }
   if (method === 'resources/list') {
     return { resources: uiResources() };

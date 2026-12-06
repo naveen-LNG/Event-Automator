@@ -22,6 +22,9 @@ contextBridge.exposeInMainWorld('api', {
   albumRun: (params) => ipcRenderer.invoke('album:run', params),
   eventPacksInfo: (params) => ipcRenderer.invoke('eventpacks:info', params),
   eventPacksRun: (params) => ipcRenderer.invoke('eventpacks:run', params),
+  auditRun: (params) => ipcRenderer.invoke('audit:run', params),
+  checklistRun: (params) => ipcRenderer.invoke('checklist:run', params),
+  popcornRun: (params) => ipcRenderer.invoke('popcorn:run', params),
   decoShopCommit: (params) => ipcRenderer.invoke('decoshop:commit', params),
   robotPvpCommit: (params) => ipcRenderer.invoke('robotpvp:commit', params),
   residentTaskCommit: (params) => ipcRenderer.invoke('residenttask:commit', params),
@@ -87,6 +90,9 @@ contextBridge.exposeInMainWorld('api', {
 
   xlsxMergeDefaults: () => ipcRenderer.invoke('xlsxmerge:defaults'),
   xlsxMergeRun: (params) => ipcRenderer.invoke('xlsxmerge:run', params),
+  lintRun: (params) => ipcRenderer.invoke('lint:run', params),
+  convertRun: (params) => ipcRenderer.invoke('convert:run', params),
+  onConvertLog: (cb) => ipcRenderer.on('convert:log-line', (evt, line) => cb(line)),
   xlsxMergeReveal: (params) => ipcRenderer.invoke('xlsxmerge:reveal', params),
 
   sprintBoard: (params) => ipcRenderer.invoke('sprint:board', params),

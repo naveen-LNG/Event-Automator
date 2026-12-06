@@ -2214,3 +2214,7 @@ select.text-input option { background: #121834; color: var(--fg); }
 .mg-edit-table .mg-id { min-width: 72px; }
 .mg-edit-table .mg-invalid { border-color: var(--bad); box-shadow: 0 0 0 2px rgba(255,107,129,0.35); }
 .mg-edit-table .mg-del { padding: 5px 9px; }
+
+/* Lint results */
+#lint-results tr.lint-error td:first-child, #audit-results tr.lint-error td:first-child { color: #e5484d; font-weight: 600; }
+#lint-results tr.lint-warn td:first-child, #audit-results tr.lint-warning td:first-child { color: #d9a400; font-weight: 600; }

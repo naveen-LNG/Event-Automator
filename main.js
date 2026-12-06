@@ -92,7 +92,10 @@ const PIPELINE_STEPS = [
   '22. Register event in EventConfig.lua, BIDef.lua, UIManager.lua, PanelConfig.lua & GuideRefuiMgr.lua',
   '23. Copy & rename event code folders (Core<Event> + UI<Event>Panel)',
   '24. Copy & rename ResourcesAb event data (ResourcesAb/Events/<Event>)',
-  '25. Copy & rename event-ID resources (TabEventBtn, CommonEventImg, PropIcon, EventAchieve)'
+  '25. Copy & rename event-ID resources (TabEventBtn, CommonEventImg, PropIcon, EventAchieve)',
+  '26. Add launch push (notification.xlsx server_notification)',
+  '27. Add event survey (social.xlsx research)',
+  '28. Point stage rewards at the event packs (events.xlsx event_stage_reward)'
 ];
 
 // Guessed repo root: this app lives at <repoRoot>/tools/EventAutomationDesktop
@@ -519,6 +522,38 @@ function runPython(scriptId, args) {
   });
 }
 
+// Streams convert_runner's output to `channel`; its last line `RESULT_JSON {...}` carries the parsed errors.
+function runConvert(evt, branchRoot, workspace, svnUp, channel) {
+  const wsDir = path.join(branchRoot, 'design', 'DesignData', workspace);
+  const args = [PYBACKEND_SCRIPT, 'convert_runner', '--ws', wsDir, '--json'];
+  if (svnUp) args.push('--svn-up');
+  return new Promise((resolve) => {
+    let output = '';
+    const proc = spawn(PYTHON_EXE, args, { cwd: PYBACKEND_CWD });
+    const onData = (d) => {
+      const t = d.toString();
+      output += t;
+      const shown = t.split(/\r?\n/).filter(l => !l.startsWith('RESULT_JSON ')).join('\n');
+      if (shown.trim() && !evt.sender.isDestroyed()) evt.sender.send(channel, shown);
+    };
+    proc.stdout.on('data', onData);
+    proc.stderr.on('data', onData);
+    proc.on('close', (code) => {
+      const m = output.match(/^RESULT_JSON (.+)$/m);
+      let result = null;
+      try { result = m ? JSON.parse(m[1]) : null; } catch (e) { /* summary lines are still in output */ }
+      resolve({ success: code === 0, code, output: output.replace(/^RESULT_JSON .+$/m, '').trim(), result });
+    });
+    proc.on('error', (err) => resolve({ success: false, code: 1, output: `Failed to launch Python: ${err.message}` }));
+  });
+}
+
+ipcMain.handle('convert:run', async (evt, { branchRoot, workspace, svnUp }) => {
+  const problem = branchRootProblem(branchRoot);
+  if (problem) return { success: false, code: 1, output: problem };
+  return runConvert(evt, branchRoot, workspace, !!svnUp, 'convert:log-line');
+});
+
 ipcMain.handle('pipeline:runStep', async (evt, params) => {
   const {
     stepIndex, srcEvt, tgtEvt, isRevert,
@@ -557,97 +592,13 @@ ipcMain.handle('pipeline:runStep', async (evt, params) => {
     }
   }
 
-  // Step index 20: coder_convert — a standalone batch file, no Unity involved.
+  // Step index 20: coder_convert, run by convert_runner.py: same steps (svn up of the workspace,
+  // c_data, lua_converter, submeter, copy_data) but streamed here, never paused, errors parsed.
   if (stepIndex === 20) {
     if (isRevert) {
       return { success: true, output: 'Reverting coder_convert is not supported directly. Skipping.' };
     }
-    const batPath = path.join(branchRoot, 'design', 'DesignData', workspace, 'coder_convert_not_pause.bat');
-    if (!fs.existsSync(batPath)) {
-      return { success: false, output: `Error: coder_convert_not_pause.bat not found at ${batPath}` };
-    }
-    return new Promise((resolve) => {
-      let settled = false;
-
-      // Run in a real, visible console window instead of a detached/piped child.
-      // Two direct benefits: (1) full native output — colors, formatting, everything —
-      // exactly as coder_convert normally produces it, easiest possible diagnosis when
-      // something fails. (2) convert_to_lua.bat's own `@pause` on failure (see the step-19
-      // review) stops being a silent hang and becomes a real interactive prompt: the window
-      // stays open showing the error, the user reads it and presses a key, done. The same
-      // @pause we flagged as a liability when hidden is exactly the right behavior once visible.
-      const title = `Coder Convert - ${workspace} (${srcEvt} -> ${tgtEvt})`;
-
-      // convert_to_lua.bat shells out to bare `python` for a suffix-handling script — not
-      // our bundled interpreter. Prepend our bundled Python's directory to PATH for this
-      // window so that resolves too, keeping "no system Python required" true here as well.
-      const childEnv = Object.assign({}, process.env, {
-        PATH: `${PYBACKEND_DIR}${path.delimiter}${process.env.PATH || ''}`
-      });
-
-      // `start /wait`'s OWN exit code does not reliably reflect the launched command's exit
-      // code (verified empirically — it came back 0 even when the inner script exited 1).
-      // Route the real exit code through a temp file instead, written from inside the same
-      // window. Two more gotchas found the same way: the .bat must be invoked with `call`
-      // (without it, control never returns to the rest of the command line), and the file
-      // write needs delayed expansion (`/v:on` + `!errorlevel!`) — `%errorlevel%` gets
-      // substituted at parse time for the whole line, before the batch file has even run,
-      // so it always reads as whatever errorlevel was before this command started.
-      const exitCodeFile = path.join(app.getPath('temp'), `coder_convert_exitcode_${Date.now()}.txt`);
-      const command = `start "${title}" /wait cmd.exe /v:on /c "call "${batPath}" & echo !errorlevel! > "${exitCodeFile}""`;
-
-      evt.sender.send('pipeline:log-line',
-        `[CoderConvert] Opened in a separate terminal window ("${title}") — watch that window for live output. ` +
-        `This step completes automatically once it finishes (or once you dismiss a failure prompt there).`);
-
-      const proc = spawn(command, { cwd: path.dirname(batPath), shell: true, windowsHide: false, env: childEnv });
-
-      // Safety net only — the visible window is the primary mechanism now, not a substitute
-      // for one. Generous duration since a real @pause is now a legitimate state a person
-      // might be reading, not an invisible freeze; this just guards against walking away.
-      const COOKED_TIMEOUT_MS = 45 * 60 * 1000;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        const msg = `[CoderConvert] No response after ${COOKED_TIMEOUT_MS / 60000} minutes — closing the terminal window.`;
-        evt.sender.send('pipeline:log-line', msg);
-        if (proc.pid) {
-          spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F']); // kill the whole tree, not just the outer cmd
-        }
-        resolve({ success: false, code: 1, output: msg });
-      }, COOKED_TIMEOUT_MS);
-
-      proc.on('close', () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-
-        let realCode = null;
-        try {
-          if (fs.existsSync(exitCodeFile)) {
-            realCode = parseInt(fs.readFileSync(exitCodeFile, 'utf-8').trim(), 10);
-            fs.unlinkSync(exitCodeFile);
-          }
-        } catch (e) { /* fall through to the "couldn't determine" branch below */ }
-
-        if (realCode === null || Number.isNaN(realCode)) {
-          const msg = `[CoderConvert] Terminal window closed, but couldn't read the real exit code — treating as failed so this doesn't silently pass.`;
-          evt.sender.send('pipeline:log-line', msg);
-          resolve({ success: false, code: 1, output: msg });
-          return;
-        }
-
-        const msg = `[CoderConvert] Terminal window closed (exit code ${realCode}).`;
-        evt.sender.send('pipeline:log-line', msg);
-        resolve({ success: realCode === 0, code: realCode, output: msg });
-      });
-      proc.on('error', (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve({ success: false, code: 1, output: `Failed to open coder_convert terminal: ${err.message}` });
-      });
-    });
+    return runConvert(evt, branchRoot, workspace, true, 'pipeline:log-line');
   }
 
   // Every other step is a pure Python operation on the design/develop trees — no Unity needed.
@@ -746,6 +697,33 @@ ipcMain.handle('eventpacks:run', async (evt, { designPath, target, source, lette
   if (ranges) args.push('--ranges', ranges);
   if (apply) args.push('--apply');
   return runPython('event_packs', args);
+});
+
+// Clone audit (read-only): per executed step, rows written vs its undo backup, plus leftover flags.
+ipcMain.handle('audit:run', async (evt, { branchRoot, workspace, src, tgt }) => {
+  const problem = branchRootProblem(branchRoot);
+  if (problem) return { success: false, output: problem };
+  const res = await runPython('clone_audit', ['--log-dir', resolveLogDir(branchRoot), '--design',
+    path.join(workspaceRoot(branchRoot, workspace), 'design'), '--src', src || '', '--tgt', tgt]);
+  try {
+    const r = JSON.parse(res.stdout);
+    return r.error ? { success: false, output: r.error } : { success: true, ...r };
+  } catch (e) {
+    return { success: false, output: res.output || e.message };
+  }
+});
+
+// Per-event checklist (read-only): modules the event still needs, judged against the previous event of its type.
+ipcMain.handle('checklist:run', async (evt, { designPath, event }) => {
+  return runPython('event_checklist', [designPath, event]);
+});
+
+// Popcorn sale: info = newest Wonder Tree scene; run clones it as the next scene (dry run unless apply).
+ipcMain.handle('popcorn:run', async (evt, { designPath, info, label, card, frame, apply }) => {
+  if (info) return runPython('event_sales', ['popcorn-info', '--design', designPath]);
+  const args = ['popcorn', '--design', designPath, '--label', label, '--card', String(card), '--frame', String(frame)];
+  if (apply) args.push('--apply', '--backup-dir', path.join(os.tmpdir(), 'EventAutomator_backups', 'popcorn_' + Date.now()));
+  return runPython('event_sales', args);
 });
 
 ipcMain.handle('decoshop:commit', async (evt, { designPath, payload }) => {
@@ -936,6 +914,22 @@ ipcMain.handle('xlsxmerge:run', async (evt, p) => {
     });
     proc.on('error', (err) => resolve({ success: false, code: 1, output: `Failed to launch Python: ${err.message}`, outDir }));
   });
+});
+
+// Read-only pre-convert check (design_lint.py). Exit code 1 only means "errors found".
+ipcMain.handle('lint:run', async (evt, { branchRoot, workspace, scope, event, src }) => {
+  const problem = branchRootProblem(branchRoot);
+  if (problem) return { success: false, output: problem };
+  const args = ['--ws', workspaceRoot(branchRoot, workspace), '--json'];
+  if (scope === 'all') args.push('--all');
+  if (event) args.push('--event', event);
+  if (event && src && src.toLowerCase() !== event.toLowerCase()) args.push('--src', src);
+  const res = await runPython('design_lint', args);
+  try {
+    return { success: true, ...JSON.parse(res.stdout) };
+  } catch (e) {
+    return { success: false, output: res.output || e.message };
+  }
 });
 
 ipcMain.handle('xlsxmerge:reveal', async (evt, { outDir }) => {

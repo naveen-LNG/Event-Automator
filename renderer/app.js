@@ -68,6 +68,7 @@
     view.scrollTop = view.scrollHeight;
   }
   window.api.onLogLine((line) => log(line, 'console-log-line'));
+  window.api.onConvertLog((line) => log(line, 'console-log-line'));
 
   // ---------------- Toasts (replaces blocking alert()) ----------------
   function toast(message, kind) {
@@ -764,11 +765,17 @@
   // own mirrored step list; removing the entry would silently shift every step after it.
   const ALWAYS_HIDDEN_STEP_INDICES = [16];
 
+  // Steps appended at the end (indices stay fixed) that must run before convert (index 20).
+  const BEFORE_CONVERT_STEP_INDICES = [25, 26, 27];
+  const CONVERT_STEP_INDEX = 20;
+
   function visibleStepIndices() {
-    let indices = pipelineSteps.map((_, i) => i).filter(i => !ALWAYS_HIDDEN_STEP_INDICES.includes(i));
+    let indices = pipelineSteps.map((_, i) => i)
+      .filter(i => !ALWAYS_HIDDEN_STEP_INDICES.includes(i) && !BEFORE_CONVERT_STEP_INDICES.includes(i));
     if (cfg.activeWorkspace === 'WorkSpcae3') {
       indices = indices.filter(i => i !== WORKSPACE3_ONLY_STEP_INDEX);
     }
+    indices.splice(indices.indexOf(CONVERT_STEP_INDEX), 0, ...BEFORE_CONVERT_STEP_INDICES.filter(i => i < pipelineSteps.length));
     return indices;
   }
 
@@ -870,6 +877,7 @@
     };
 
     const result = await window.api.runStep(params);
+    if (idx === 20 && !isRevert) renderConvert(result);
     // Every step except the Unity headless call (idx === 1) streams its output live via
     // pipeline:log-line as it runs — only dump the buffered result here for the one that doesn't,
     // otherwise everything would print twice (once streamed, once as a final blob).
@@ -900,6 +908,100 @@
     $('#execute-btn').disabled = false;
     $('#undo-all-btn').disabled = false;
     log('Execution process finished.');
+  });
+
+  $('#lint-run-btn').addEventListener('click', async () => {
+    const root = activeBranchRoot();
+    if (!root) { toast('Set the branch path in Settings first.', 'error'); return; }
+    const { src, tgt } = gatherEventNames();
+    const btn = $('#lint-run-btn');
+    const box = $('#lint-results');
+    btn.disabled = true;
+    box.innerHTML = '<p class="header-subtitle small">Checking…</p>';
+    const res = await window.api.lintRun({
+      branchRoot: root, workspace: cfg.activeWorkspace,
+      scope: $('#lint-scope-select').value, event: tgt, src
+    });
+    btn.disabled = false;
+    if (!res.success) {
+      box.innerHTML = `<p class="console-log-error">${escapeHtml(res.output)}</p>`;
+      log(`Lint failed: ${res.output}`, 'console-log-error');
+      return;
+    }
+    const s = res.summary;
+    const head = `<p class="header-subtitle small"><b>${s.errors} error(s), ${s.warnings} warning(s)</b> in ${s.seconds} s · ` +
+      `scope ${escapeHtml(s.scope)}: ${escapeHtml(s.workbooks.join(', '))}</p>`;
+    if (!res.findings.length) { box.innerHTML = head + '<p>Nothing to fix.</p>'; return; }
+    const rows = res.findings.map(f =>
+      `<tr class="lint-${f.level}"><td>${f.level}</td><td>${escapeHtml(f.check)}</td>` +
+      `<td class="mono">${escapeHtml(f.xlsx)}${f.sheet ? '!' + escapeHtml(f.sheet) : ''}${f.row ? ' r' + f.row : ''}</td>` +
+      `<td class="mono">${escapeHtml(f.key)}</td><td>${escapeHtml(f.detail)}</td></tr>`).join('');
+    box.innerHTML = head + '<div class="loc-table-wrap"><table class="mg-preview-table"><thead><tr>' +
+      '<th>Level</th><th>Check</th><th>Where</th><th>Key</th><th>Detail</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    log(`Lint: ${s.errors} error(s), ${s.warnings} warning(s).`, s.errors ? 'console-log-error' : undefined);
+  });
+
+  $('#audit-run-btn').addEventListener('click', async () => {
+    const root = activeBranchRoot();
+    if (!root) { toast('Set the branch path in Settings first.', 'error'); return; }
+    const { src, tgt } = gatherEventNames();
+    if (!tgt) { toast('Enter the target event first.', 'error'); return; }
+    const btn = $('#audit-run-btn'), box = $('#audit-results');
+    btn.disabled = true;
+    box.innerHTML = '<p class="header-subtitle small">Reading the step backups…</p>';
+    const res = await window.api.auditRun({ branchRoot: root, workspace: cfg.activeWorkspace, src, tgt });
+    btn.disabled = false;
+    if (!res.success) { box.innerHTML = `<p class="console-log-error">${escapeHtml(res.output)}</p>`; return; }
+    if (!res.steps.length) { box.innerHTML = '<p>No executed step has workbook backups yet.</p>'; return; }
+    const stepName = i => (pipelineSteps[i] || `Step ${i + 1}`).replace(/^\d+\.\s*/, '');
+    const findRows = fs => fs.map(f => `<tr class="lint-${f.check === 'dup-key' || f.check === 'no-package' ? 'error' : 'warning'}">` +
+      `<td>${escapeHtml(f.check)}</td><td class="mono">${escapeHtml(f.file)}!${escapeHtml(f.sheet)}</td>` +
+      `<td class="mono">${escapeHtml(f.key)}</td><td>${escapeHtml(f.detail)}</td></tr>`).join('');
+    const sheetDiff = sh => `<details><summary class="mono">${escapeHtml(sh.sheet)}: +${sh.added} ~${sh.changed} -${sh.removed}</summary>` +
+      sh.rows.map(r => `<div class="sp-row mono">${r.kind === 'added' ? '+' : r.kind === 'changed' ? '~' : '-'} ${escapeHtml(r.key)} ` +
+        r.cells.map(c => r.kind === 'added' ? `${escapeHtml(c[0])}=${escapeHtml(c[2])}` : `${escapeHtml(c[0])}: ${escapeHtml(c[1])} → ${escapeHtml(c[2])}`)
+          .join(' · ') + '</div>').join('') + '</details>';
+    box.innerHTML = `<p class="header-subtitle small"><b>${res.findings} flag(s)</b> across ${res.steps.length} step(s) · ${escapeHtml(res.source || '?')} → ${escapeHtml(res.target)}</p>` +
+      res.steps.map(st => `<div class="stacked-card"><h3 class="card-title">${escapeHtml(stepName(st.step))}</h3>` +
+        st.files.map(f => `<p class="header-subtitle small"><b>${escapeHtml(f.file)}</b>${f.created ? ' (created)' : ''}</p>` +
+          f.sheets.map(sheetDiff).join('')).join('') +
+        (st.findings.length ? '<div class="loc-table-wrap"><table class="mg-preview-table"><thead><tr><th>Flag</th><th>Where</th><th>Key</th><th>Detail</th></tr></thead><tbody>' +
+          findRows(st.findings) + '</tbody></table></div>' : '<p>No leftovers in the rows it wrote.</p>') + '</div>').join('');
+    log(`Clone audit: ${res.findings} flag(s) in ${res.steps.length} step(s).`, res.findings ? 'console-log-error' : undefined);
+  });
+
+  function renderConvert(res) {
+    const box = $('#convert-results');
+    const r = res.result;
+    if (!r) { box.innerHTML = `<p class="console-log-error">${escapeHtml(res.output || 'Convert failed to start.')}</p>`; return; }
+    let head = r.ok
+      ? `<p class="header-subtitle small"><b>Convert OK</b> in ${r.seconds} s` +
+        (r.copied ? ` · ${r.target_files_after} files copied to Config` : ' · copy skipped') + '</p>'
+      : `<p class="console-log-error"><b>Failed at ${escapeHtml(r.failed_step)}</b> · Config ${r.copied ? 'was' : 'was NOT'} touched</p>`;
+    if (r.open_workbooks && r.open_workbooks.length)
+      head += `<p class="header-subtitle small">Open in Excel (unsaved edits not converted): ${escapeHtml(r.open_workbooks.join(', '))}</p>`;
+    const items = (r.errors || []).map(e => ({ kind: e.kind, where: e.where || '', key: e.key || '', detail: e.hint || e.raw || '' }))
+      .concat((r.lint || []).map(f => ({ kind: 'lint ' + f.check, where: `${f.xlsx || ''}${f.sheet ? '!' + f.sheet : ''}${f.row ? ' r' + f.row : ''}`,
+        key: f.key || '', detail: f.detail || '' })));
+    const rows = items.map(i => `<tr class="lint-error"><td>${escapeHtml(i.kind)}</td><td class="mono">${escapeHtml(i.where)}</td>` +
+      `<td class="mono">${escapeHtml(i.key)}</td><td>${escapeHtml(i.detail)}</td></tr>`).join('');
+    box.innerHTML = head + (rows ? '<div class="loc-table-wrap"><table class="mg-preview-table"><thead><tr>' +
+      '<th>Kind</th><th>Where</th><th>Key</th><th>Detail</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '') +
+      `<p class="header-subtitle small mono">log: ${escapeHtml(r.log || '')}</p>`;
+  }
+
+  $('#convert-run-btn').addEventListener('click', async () => {
+    const root = activeBranchRoot();
+    if (!root) { toast('Set the branch path in Settings first.', 'error'); return; }
+    if (isExecuting) { toast('The pipeline is running; its step 21 converts already.', 'error'); return; }
+    const btn = $('#convert-run-btn');
+    btn.disabled = true;
+    $('#convert-results').innerHTML = '<p class="header-subtitle small">Converting… (live output in the console below)</p>';
+    log(`Convert started on ${cfg.activeWorkspace}...`);
+    const res = await window.api.convertRun({ branchRoot: root, workspace: cfg.activeWorkspace, svnUp: $('#convert-svnup').checked });
+    btn.disabled = false;
+    renderConvert(res);
+    log(res.success ? 'Convert OK.' : 'Convert failed.', res.success ? 'console-log-success' : 'console-log-error');
   });
 
   $('#undo-all-btn').addEventListener('click', async () => {
@@ -2054,6 +2156,7 @@
     const designPath = await epDesignPath();
     if (!designPath) return;
     const keep = $('#ep-target').value;
+    loadPopcorn();
     log('Reading events and the A/B/C/D slots...');
     const res = await window.api.eventPacksInfo({ designPath });
     let d = null;
@@ -2096,6 +2199,10 @@
     if ((r.condition_changes || []).length) {
       lines.push('', 'condition 条件参数:');
       r.condition_changes.forEach(c => lines.push(`  ${c.id} ${c.row}: ${c.old} → ${c.new}`));
+    }
+    if ((r.sales || []).length) {
+      lines.push('', 'Event sale consts:');
+      r.sales.forEach(s => lines.push('  ' + s));
     }
     if (r.backup_dir) lines.push('', 'Backups: ' + r.backup_dir);
     if (r.next) lines.push('', 'Next: ' + r.next.join('; '));
@@ -2160,6 +2267,57 @@
   $('#ep-refresh-btn').addEventListener('click', () => { cachedEp = null; loadEventPacks(true); });
   $('#ep-dry-btn').addEventListener('click', () => runEventPacks(false));
   $('#ep-apply-btn').addEventListener('click', () => runEventPacks(true));
+
+  // Popcorn sale: next Wonder Tree scene. Apply unlocks after a dry run with the same inputs.
+  let pcDryKey = '';
+  const pcInputs = () => ({ label: $('#pc-label').value.trim(), card: $('#pc-card-id').value.trim(), frame: $('#pc-frame-id').value.trim() });
+
+  async function loadPopcorn() {
+    const designPath = await epDesignPath();
+    if (!designPath) return;
+    const res = await window.api.popcornRun({ designPath, info: true });
+    let r = null;
+    try { r = JSON.parse(res.stdout); } catch (e) { /* shown below */ }
+    const d = r && r.ok && r.result;
+    $('#pc-now').textContent = d ? `Newest scene: S${d.scene}  ${d.label}  card ${d.card}  frame ${d.frame}  → next is S${d.scene + 1}`
+                                 : 'No POPCORN_GIFT_3_S<n> in const!玩法常量表' + (r && r.error ? ': ' + r.error : '');
+  }
+
+  async function runPopcorn(apply) {
+    const i = pcInputs();
+    if (!/^\d{2}[A-Za-z]+$/.test(i.label) || !/^\d+$/.test(i.card) || !/^\d+$/.test(i.frame)) {
+      toast('Label like 27NewYear, and numeric card-back and frame item IDs.', 'error'); return;
+    }
+    if (apply && JSON.stringify(i) !== pcDryKey) { toast('Inputs changed since the dry run — run it again first.', 'error'); return; }
+    if (apply && !confirm(`Add popcorn scene ${i.label} to const and store?\n\nThe workbooks are backed up first; nothing is committed.`)) return;
+    const designPath = await epDesignPath();
+    if (!designPath) return;
+    const res = await window.api.popcornRun({ designPath, ...i, apply });
+    let r = null;
+    try { r = JSON.parse(res.stdout); } catch (e) { /* shown below */ }
+    const out = $('#pc-result');
+    out.classList.remove('xm-hidden');
+    if (!r || !r.ok) {
+      out.textContent = '⛔ ' + ((r && r.error) || res.output);
+      pcDryKey = ''; $('#pc-apply-btn').disabled = true;
+      return;
+    }
+    const x = r.result;
+    out.textContent = [
+      `${apply ? 'APPLIED' : 'Dry run (nothing saved)'}: S${x.from_scene} ${x.from_label} → S${x.scene} ${x.label}`,
+      `recommend_gift ${x.gifts} (+${x.gift_offset})   store_recharge / store_package ${x.recharges} (+${x.recharge_offset})`,
+      `rows: ${Object.entries(x.rows).map(([k, n]) => `${k} ${n}`).join(', ')}`,
+      ...x.items.map(s => 'items: ' + s),
+      ...x.warnings.map(w => '⚠ ' + w),
+      '', 'Manual: prices and contents are copied as they are; review with svn diff, run coder_convert, then commit.',
+    ].join('\n');
+    pcDryKey = apply ? '' : JSON.stringify(i);
+    $('#pc-apply-btn').disabled = apply;
+    if (apply) loadPopcorn();
+  }
+  ['#pc-label', '#pc-card-id', '#pc-frame-id'].forEach(s => $(s).addEventListener('input', () => { pcDryKey = ''; $('#pc-apply-btn').disabled = true; }));
+  $('#pc-dry-btn').addEventListener('click', () => runPopcorn(false));
+  $('#pc-apply-btn').addEventListener('click', () => runPopcorn(true));
 
   // ---------------- Chapter Update tab ----------------
   // Chapter numbers are DETECTED, never typed: pve_chapter.xlsx's chapter sheet
@@ -4259,6 +4417,33 @@
     $$('.sp-go').forEach(b => b.addEventListener('click', () => {
       if (b.dataset.view) navigateTo(b.dataset.view);
     }));
+    const evName = ev ? String(ev.alias).replace(/活动$/, '') : '';
+    if (evName !== clEvent) { clEvent = evName; $('#cl-event').value = evName; $('#cl-result').innerHTML = ''; }
+  }
+
+  let clEvent = null;
+  $('#cl-run-btn').addEventListener('click', runChecklist);
+  const CL_ICON = { done: '✅', todo: '⛔', extra: '➕', manual: '✋', 'n/a': '–' };
+
+  async function runChecklist() {
+    const event = $('#cl-event').value.trim();
+    if (!/^[A-Za-z]+\d{4}$/.test(event)) { toast('Event name like Tiles2701.', 'error'); return; }
+    const root = activeBranchRoot();
+    if (!root) { toast('Branch path not set.', 'error'); return; }
+    const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
+    const btn = $('#cl-run-btn'), out = $('#cl-result');
+    btn.disabled = true; btn.textContent = 'Checking...';
+    const res = await window.api.checklistRun({ designPath, event });
+    btn.disabled = false; btn.textContent = 'Check';
+    let r = null;
+    try { r = JSON.parse(res.stdout); } catch (e) { /* shown below */ }
+    if (!r || r.error) { out.innerHTML = `<p class="sp-drift">${escapeHtml((r && r.error) || res.output)}</p>`; return; }
+    const head = `${r.event}${r.event_id ? ' · id ' + r.event_id : ''}${r.start ? ' · ' + fmtRange(r.start, r.end) : ''}` +
+      ` · compared with ${r.previous || 'nothing (first of its type)'} · ${r.todo ? r.todo + ' to do' : 'nothing to do'}`;
+    out.innerHTML = `<p class="settings-hint"><strong>${escapeHtml(head)}</strong></p>` +
+      r.items.map(i => `<div class="sp-row">${CL_ICON[i.status] || ''} <strong>${escapeHtml(i.label)}</strong>` +
+        `${i.detail ? ` <span class="feedback-when">${escapeHtml(i.detail)}</span>` : ''}` +
+        `${i.status === 'done' || i.status === 'n/a' ? '' : ` <span class="feedback-when">→ ${escapeHtml(i.where)}</span>`}</div>`).join('');
   }
 
   $('#sprint-select').addEventListener('change', (e) => loadSprintBoard(e.target.value));

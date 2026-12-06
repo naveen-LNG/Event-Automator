@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Event Automator (Standalone)</title>
-<link rel="stylesheet" href="style.css?v=20" />
+<link rel="stylesheet" href="style.css?v=21" />
 </head>
 <body>
 <div class="app-container">
@@ -190,6 +190,37 @@
           <div style="flex-grow:1;"></div>
           <button id="execute-btn" class="primary-btn">Run All Pipeline Steps</button>
         </div>
+      </div>
+
+      <div class="stacked-card">
+        <h2 class="card-title">Check workspace (Lint)</h2>
+        <p class="header-subtitle small" style="margin-top:-8px; margin-bottom:12px;">Read-only. Lists every duplicate key/Alias, broken reference, bad date, switch clash, missing formula cache and filter-map drop at once, before you convert. With a target event it also flags rows still naming the source event.</p>
+        <div class="form-row">
+          <label class="form-label" for="lint-scope-select">Workbooks</label>
+          <select id="lint-scope-select" class="text-input" style="max-width:320px;">
+            <option value="changed">Changed in SVN (else the event's workbooks)</option>
+            <option value="all">All workbooks (~1.5 min)</option>
+          </select>
+          <button id="lint-run-btn" class="secondary-btn">Run Check</button>
+        </div>
+        <div id="lint-results"></div>
+      </div>
+
+      <div class="stacked-card">
+        <h2 class="card-title">Clone audit</h2>
+        <p class="header-subtitle small" style="margin-top:-8px; margin-bottom:12px;">Read-only. For every step run so far: the rows it added, changed or removed (against its Undo backup), and the rows it wrote that still name the source event, another event of the same type (an older clone's leftovers) or another event's ID, plus new duplicate keys and recharge rows without a package. Undo the step to go back.</p>
+        <div class="form-row"><button id="audit-run-btn" class="secondary-btn">Audit executed steps</button></div>
+        <div id="audit-results"></div>
+      </div>
+
+      <div class="stacked-card">
+        <h2 class="card-title">Convert</h2>
+        <p class="header-subtitle small" style="margin-top:-8px; margin-bottom:12px;">Runs coder_convert's steps here (~2.5 min), never pauses, and lists each error as workbook!sheet. Config is only replaced when every step passed. Pipeline step 21 runs the same thing, with svn update.</p>
+        <div class="form-row">
+          <label class="form-label" for="convert-svnup"><input type="checkbox" id="convert-svnup"> svn update this workspace first</label>
+          <button id="convert-run-btn" class="secondary-btn">Run Convert</button>
+        </div>
+        <div id="convert-results"></div>
       </div>
     </section>
 
@@ -763,6 +794,20 @@
         <h2 class="card-title">Result <span id="ep-result-mode" class="xm-mode"></span></h2>
         <pre class="xm-pre" id="ep-result"></pre>
       </div>
+
+      <div class="stacked-card" id="pc-card">
+        <h2 class="card-title">Popcorn sale: next Wonder Tree scene</h2>
+        <p class="settings-hint">Clones the newest scene's popcorn sale as the next one: const!玩法常量表 POPCORN_*_S&lt;n+1&gt;, 9 recommend_gift rows (IDs +10), 63 store_recharge / store_package rows (+100), with the theme word and card-back / frame swapped. Apply and Main Events step 15 also point the event's <code>_RANDOM_GIFT_PACK_ID</code> (knock gift) and <code>_CATCHUP_RECHARGE</code> consts at the event's own rows.</p>
+        <pre class="xm-pre" id="pc-now">...</pre>
+        <div class="form-row"><label class="form-label" for="pc-label">Label</label><input type="text" id="pc-label" class="text-input mono" placeholder="27NewYear" /></div>
+        <div class="form-row"><label class="form-label" for="pc-card-id">Card-back item ID</label><input type="text" id="pc-card-id" class="text-input mono" placeholder="6159" /></div>
+        <div class="form-row"><label class="form-label" for="pc-frame-id">Frame item ID</label><input type="text" id="pc-frame-id" class="text-input mono" placeholder="5307" /></div>
+        <div class="execution-footer" style="justify-content:flex-end;">
+          <button id="pc-dry-btn" class="secondary-btn">Dry Run</button>
+          <button id="pc-apply-btn" class="primary-btn" disabled>Apply</button>
+        </div>
+        <pre class="xm-pre xm-hidden" id="pc-result"></pre>
+      </div>
     </section>
 
     <!-- CHAPTER UPDATE VIEW -->
@@ -1007,6 +1052,12 @@
       </div>
 
       <div id="sprint-detail"></div>
+      <div class="stacked-card" id="cl-card">
+        <h2 class="card-title">Event checklist</h2>
+        <p class="settings-hint">What this event still needs in the active branch. Required = what the previous event of the same type has rows in; each workbook is scanned for the event's name or ID. Read-only, takes about 20 s.</p>
+        <div class="form-row"><label class="form-label" for="cl-event">Event</label><input type="text" id="cl-event" class="text-input mono" placeholder="Tiles2701" /><button id="cl-run-btn" class="secondary-btn">Check</button></div>
+        <div id="cl-result"></div>
+      </div>
     </section>
 
     <!-- IDEATION VIEW -->

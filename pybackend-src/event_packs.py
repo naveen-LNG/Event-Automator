@@ -658,6 +658,9 @@ def main():
                       _ints(o.get("--progress")), _ints(o.get("--days")),
                       [r.strip() for r in o["--ranges"].split(";")] if o.get("--ranges") else None,
                       writable=True).run("--apply" in flags, o.get("--backup-dir"))
+            if out.get("applied"):          # knock gift now exists: point the event's sale consts at it
+                import event_sales
+                out["sales"] = event_sales.repoint(a[1], o["--target"], backup_dir=out.get("backup_dir"))
         else:
             raise ValueError("usage: event_packs.py info <design> | run <design> --target EVT [...] [--apply]")
         print(json.dumps(out, ensure_ascii=False, default=str))

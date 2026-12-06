@@ -135,7 +135,8 @@ def record_file_backup(root_path, step_index, file_path):
     undo_data = load_undo_log(root_path)
     entry = undo_data.setdefault(str(step_index), {"created": [], "modified": []})
     mods = entry.setdefault("modified", [])
-    if any(isinstance(m, dict) and m.get("orig") == file_path for m in mods):
+    same = lambda p: os.path.normcase(os.path.abspath(p)) == os.path.normcase(os.path.abspath(file_path))  # C:/x vs C:\x
+    if any(isinstance(m, dict) and same(m.get("orig", "")) for m in mods):
         return  # the first backup in a run holds the true pre-step state
     bdir = os.path.join(root_path, "undo_backups~", str(step_index))
     os.makedirs(bdir, exist_ok=True)
@@ -4779,6 +4780,7 @@ def run_event_packs(design_dir, src_evt, tgt_evt, log_dir, step_index):
     except Exception as e:
         if str(e).startswith("not applied"):        # a blocker: nothing written, the tab resolves it
             log(f"event packs: {e}. Fix it in the Event Packs tab.")
+            run_event_sales(design_dir, tgt_evt, log_dir, step_index)
             return True
         log(f"event packs: Error — {e}. store_recharge/store_package are saved; finish the gifts in the Event Packs tab.")
         traceback.print_exc()
@@ -4791,7 +4793,19 @@ def run_event_packs(design_dir, src_evt, tgt_evt, log_dir, step_index):
     for w in res["warnings"]:
         log(f"event packs: WARNING — {w}")
     log("event packs: check the thresholds in the Event Packs tab.")
+    run_event_sales(design_dir, tgt_evt, log_dir, step_index)
     return True
+
+
+def run_event_sales(design_dir, tgt_evt, log_dir, step_index):
+    """Flash-sale and catch-up consts of the event workbook -> the target's own store rows."""
+    import event_sales
+    try:
+        for line in event_sales.repoint(design_dir, tgt_evt, log_dir, step_index):
+            log(f"event sales: {line}")
+    except Exception as e:
+        log(f"event sales: Error - {e}. Point {tgt_evt.upper()}_RANDOM_GIFT_PACK_ID / _CATCHUP_RECHARGE by hand.")
+        traceback.print_exc()
 
 
 def update_store_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
@@ -7319,6 +7333,19 @@ def _lookup_event_id_and_start(proj_root, evt_name, exclude_id=None, workspace=N
     return found
 
 
+def filter_ranges(ws_dir):
+    """{table.json: [(lo, hi)]} that PostConvert's default_filter_map.lua drops from the client export."""
+    lua = os.path.join(ws_dir, "PostConvert", "Lua", "convert", "default_filter_map.lua")
+    if not os.path.exists(lua):
+        return {}
+    ranges = {}
+    for m in re.finditer(r'\["([\w.]+\.json)"\]\s*=\s*\{(.*?)\n\s*\},', open(lua, encoding="utf-8").read(), re.S):
+        body = re.sub(r'--[^\n]*', '', m.group(2))
+        ranges[m.group(1)] = ([(int(a), int(b)) for a, b in re.findall(r'\{\s*(\d+)\s*,\s*(\d+)\s*\}', body)] +
+                              [(int(n), int(n)) for n in re.findall(r'\d+', re.sub(r'\{[^{}]*\}', '', body))])
+    return ranges
+
+
 def retired_export_ids(ws_dir, evt, event_id=None):
     """{table.json: [ids]} of evt's own rows whose IDs PostConvert's default_filter_map.lua drops
     from the client export. The team raises those ranges as events retire (DeepLink: up to 12300 in
@@ -7329,14 +7356,9 @@ def retired_export_ids(ws_dir, evt, event_id=None):
     re-keys to it (events / event_pre / event_post)."""
     import glob as _glob
     import openpyxl
-    lua = os.path.join(ws_dir, "PostConvert", "Lua", "convert", "default_filter_map.lua")
-    if not os.path.exists(lua):
+    ranges = filter_ranges(ws_dir)
+    if not ranges:
         return {}
-    ranges = {}
-    for m in re.finditer(r'\["([\w.]+\.json)"\]\s*=\s*\{(.*?)\n\s*\},', open(lua, encoding="utf-8").read(), re.S):
-        body = re.sub(r'--[^\n]*', '', m.group(2))
-        ranges[m.group(1)] = ([(int(a), int(b)) for a, b in re.findall(r'\{\s*(\d+)\s*,\s*(\d+)\s*\}', body)] +
-                              [(int(n), int(n)) for n in re.findall(r'\d+', re.sub(r'\{[^{}]*\}', '', body))])
 
     def retired(j, k):
         return any(a <= k <= b for a, b in ranges[j])
@@ -7886,6 +7908,14 @@ def main():
         # Step 25: Copy & rename event-ID resources (TabEventBtn prefab + sprites, CommonEventImg)
         success = clone_event_id_resources(proj_root, src_evt, tgt_evt, log_dir, step_index)
         if not success: sys.exit(1)
+    elif step_index in (25, 26):
+        # Steps 26/27 (run before convert): launch push in server_notification, survey in social!research
+        import notif_survey
+        if not notif_survey.run(proj_root, WORKSPACE_NAME, src_evt, tgt_evt, log_dir, step_index): sys.exit(1)
+    elif step_index == 27:
+        # Step 28 (run before convert): shared event_stage_reward rows -> the new event's 活动-N packs
+        import stage_rewards
+        if not stage_rewards.run(proj_root, WORKSPACE_NAME, src_evt, tgt_evt, log_dir, step_index): sys.exit(1)
     else:
         log(f"Step {step_index} execution mock succeeded.")
         # Optional mock file creation to test undoing

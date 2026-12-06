@@ -120,6 +120,25 @@ async function main() {
   ok(bad.isError === true && /outside/.test(bad.content[0].text),
      'a traversing path is refused rather than read', bad.content[0].text.slice(0, 120));
 
+  // ---- design-data tools (read-only) --------------------------------------
+  const DESIGN = ['design_lint', 'event_checklist', 'event_rows', 'clone_audit', 'event_packs_dry_run', 'sprint_status'];
+  ok(DESIGN.every(n => names.includes(n)), 'the design-data tools are listed', DESIGN.filter(n => !names.includes(n)).join(', '));
+  ok(!tools.some(t => DESIGN.includes(t.name) && JSON.stringify(t.inputSchema).includes('apply')),
+     'none of them takes an apply flag: writes stay in the app');
+  const nob = await rpc(child, pending, 'tools/call', { name: 'event_rows', arguments: { event: 'Blocks2612', branch: 'NoSuchBranch' } });
+  ok(nob.isError === true && /Unknown branch/.test(nob.content[0].text), 'an unknown branch is refused by name', nob.content[0].text.slice(0, 120));
+  const cfgPath = path.join(process.env.APPDATA || '', 'event-automation-desktop', 'config.json');
+  const trunk = fs.existsSync(cfgPath) && (JSON.parse(fs.readFileSync(cfgPath, 'utf-8')).branchPaths || {}).trunk;
+  if (trunk && fs.existsSync(path.join(trunk, 'design', 'DesignData', 'WorkSpcae3', 'design', 'events.xlsx'))) {
+    const rows = await rpc(child, pending, 'tools/call', { name: 'event_rows',
+      arguments: { event: 'blocks2612', branch: 'trunk', workspace: 'WorkSpcae3', files: ['social.xlsx'] } });
+    const sc = rows.structuredContent || {};
+    ok(!rows.isError && sc.event === 'Blocks2612' && sc.total > 0 && sc.rows.every(r => r.file === 'social.xlsx'),
+       'event_rows finds an event\'s rows in trunk, case-insensitively', (rows.content[0] || {}).text.slice(0, 160));
+  } else {
+    console.log('SKIP event_rows on trunk: no trunk WorkSpcae3 configured on this machine');
+  }
+
   // ---- a big save must not blow the response ------------------------------
   // save_translations used to echo every row back, so the response grew with
   // the input until it exceeded execFile's stdout buffer at exactly 32MiB.

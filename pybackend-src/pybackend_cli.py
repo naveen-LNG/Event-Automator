@@ -175,6 +175,21 @@ def main():
     elif script == "event_packs":
         import event_packs
         event_packs.main()
+    elif script == "clone_audit":
+        import clone_audit
+        clone_audit.main()
+    elif script == "event_checklist":
+        import event_checklist
+        event_checklist.main()
+    elif script == "event_sales":
+        import event_sales
+        event_sales.main()
+    elif script == "convert_runner":
+        import convert_runner
+        convert_runner.main()
+    elif script == "design_lint":
+        import design_lint
+        design_lint.main()
     else:
         print(f"Unknown script: {script}")
         sys.exit(1)
