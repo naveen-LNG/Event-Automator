@@ -124,7 +124,7 @@ def _branch_for_step25(root, rows, tgt_id):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "events"
-    ws.append(["ID", "Alias", "", "", "", "", "", "Start"])
+    ws.append(["ID", "Alias", "", "", "", "", "", "开始时间"])
     for eid, alias, start in rows:
         ws.append([eid, alias, "", "", "", "", "", start])
     wb.save(os.path.join(design, "events.xlsx"))

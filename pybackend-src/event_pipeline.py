@@ -217,6 +217,24 @@ def get_real_max_col(ws, scan_rows=5, scan_limit=200):
                 last_col = c
     return last_col if last_col else limit
 
+def header_col(ws, name, required=True):
+    """1-based column whose row-1 header (first line) is exactly `name`. Workspaces
+    insert A/B variant columns, so never address a named column by position."""
+    for c in range(1, get_real_max_col(ws, scan_rows=1) + 1):
+        if str(ws.cell(1, c).value or "").split("\n")[0].strip() == name:
+            return c
+    if required:
+        raise KeyError(f"sheet '{ws.title}' has no column headed '{name}'")
+    log(f"WARNING: sheet '{ws.title}' has no column headed '{name}'; skipping it.")
+    return None
+
+def header_cols(ws, *names):
+    """{name: column} for required headers, in one call."""
+    return {n: header_col(ws, n) for n in names}
+
+# item.xlsx / item small, medium, large icon columns
+ITEM_ICON_HEADERS = ("物品小ICON", "物品中ICON", "物品大ICON")
+
 def get_last_numeric_id(ws, col=1, start_row=2):
     """Get the last numeric ID in a column."""
     last_id = 0
@@ -1493,11 +1511,13 @@ def get_item_icon_columns_for_source(item_path, src_evt, log_dir, hint_date):
         if "item" not in wb.sheetnames:
             return None
         ws = wb["item"]
+        # Per workbook: SVN revisions may predate a column insert
+        c_s, c_m, c_l = (header_col(ws, n) for n in ITEM_ICON_HEADERS)
         result = {}
         for r in range(2, ws.max_row + 1):
             alias = str(ws.cell(r, 2).value or "")
             if src_lower in alias.lower():
-                icon7, icon8, icon9 = ws.cell(r, 7).value, ws.cell(r, 8).value, ws.cell(r, 9).value
+                icon7, icon8, icon9 = ws.cell(r, c_s).value, ws.cell(r, c_m).value, ws.cell(r, c_l).value
                 if icon7 or icon8 or icon9:
                     result[_strip_event_name(alias, src_evt)] = (icon7, icon8, icon9)
         return result if result else None
@@ -1585,20 +1605,21 @@ def backfill_item_icon_columns(proj_root, src_evt, tgt_evt, log_dir):
     if "item" not in wb.sheetnames:
         return True
     ws = wb["item"]
+    c_s, c_m, c_l = (header_col(ws, n) for n in ITEM_ICON_HEADERS)
 
     filled = 0
     for r in range(2, ws.max_row + 1):
         alias = str(ws.cell(r, 2).value or "")
         if tgt_lower not in alias.lower():
             continue
-        if ws.cell(r, 7).value or ws.cell(r, 8).value or ws.cell(r, 9).value:
+        if ws.cell(r, c_s).value or ws.cell(r, c_m).value or ws.cell(r, c_l).value:
             continue  # already populated — don't clobber real data
         suffix = _strip_event_name(alias, tgt_evt)
         if suffix in src_icon_map:
             icon7, icon8, icon9 = src_icon_map[suffix]
-            if icon7: ws.cell(r, 7, swap_name(icon7))
-            if icon8: ws.cell(r, 8, swap_name(icon8))
-            if icon9: ws.cell(r, 9, swap_name(icon9))
+            if icon7: ws.cell(r, c_s, swap_name(icon7))
+            if icon8: ws.cell(r, c_m, swap_name(icon8))
+            if icon9: ws.cell(r, c_l, swap_name(icon9))
             filled += 1
 
     if filled:
@@ -2467,15 +2488,34 @@ def update_events_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
         # ========== Sheet 1: events (main) ==========
         if "events" in wb.sheetnames:
             ws = wb["events"]
-            exists, row_idx = check_and_handle_existing(ws, "events", tgt_evt)
+            ec = header_cols(ws, "活动名称", "活动名多语言", "控制开关", "开始时间", "结束时间",
+                             "临近结束提示时间", "入口关闭时间")
+
+            # Rows by Alias "<Event>活动": other rows may mention the event (a stale reward name)
+            def alias_row(evt):
+                want = f"{evt}活动".lower()
+                for r in range(2, get_real_max_row(ws) + 1):
+                    if str(ws.cell(r, 2).value or "").strip().lower() == want and ws.cell(r, 1).value is not None:
+                        return r
+                return None
+
+            row_idx = alias_row(tgt_evt)
+            if row_idx:
+                exists = True
+                rid = str(ws.cell(row_idx, 1).value).strip()
+                if rid.startswith("//") or rid.startswith("--"):
+                    ws.cell(row_idx, 1, rid[2:].strip())
+                    log(f"events: Target existed but was commented. Uncommented row {row_idx}.")
+            else:
+                exists, row_idx = check_and_handle_existing(ws, "events", tgt_evt)
             if exists:
                 # Even if it exists, we want to update dates and IDs if provided
                 target_row = row_idx
                 modified = True
             else:
-                src_row = None
+                src_row = alias_row(src_evt)
                 real_max = get_real_max_row(ws)
-                for r in range(2, real_max + 1):
+                for r in ([] if src_row else range(2, real_max + 1)):
                     for c in range(1, ws.max_column + 1):
                         val = ws.cell(r, c).value
                         if val and src_lower in str(val).lower():
@@ -2489,11 +2529,6 @@ def update_events_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                     last_row_idx = real_max
                     target_row = last_row_idx + 1
                     
-                    # Set the last row's control switch to FALSE (col 6) - as it's the "previous" event
-                    if last_row_idx >= 2:
-                        ws.cell(last_row_idx, 6, "FALSE")
-                        log(f"events: Set previous event (row {last_row_idx}) control switch to FALSE.")
-                    
                     # Copy all columns from template source
                     for c in range(1, ws.max_column + 1):
                         src_c = ws.cell(src_row, c)
@@ -2502,11 +2537,12 @@ def update_events_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                         dst_c.value = swap_name(old_val)
                         copy_cell_format(src_c, dst_c)
                     
-                    # Set previous event ref (col 23)
-                    if last_row_idx >= 2:
+                    # Previous event ref (absent in WorkSpcae_FC)
+                    c_prev = header_col(ws, "标签刷新前置活动", required=False)
+                    if last_row_idx >= 2 and c_prev:
                         last_alias = ws.cell(last_row_idx, 2).value
                         if last_alias:
-                            ws.cell(target_row, 23, str(last_alias))
+                            ws.cell(target_row, c_prev, str(last_alias))
                     
                     log(f"events: Added row {target_row} for {tgt_evt}.")
                     modified = True
@@ -2521,26 +2557,37 @@ def update_events_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                 if event_id:
                     ws.cell(target_row, 1, int(event_id))
                 
-                # Col 4: BI Title = first 6 digits of ID + target name
+                # BI title = first 6 digits of ID + target name
                 if event_id and len(event_id) >= 6:
                     bi_title = event_id[:6] + tgt_pascal
-                    ws.cell(target_row, 4, bi_title)
+                    ws.cell(target_row, ec["活动名称"], bi_title)
                 
-                # Col 5: Localization key swap
-                ws.cell(target_row, 5, f"{tgt_upper}_EVENTNAME")
+                ws.cell(target_row, ec["活动名多语言"], f"{tgt_upper}_EVENTNAME")
+                ws.cell(target_row, ec["控制开关"], "TRUE")
+                # Only the target event stays on: every other live row is switched off
+                off, still_live = [], []
+                for r in range(2, get_real_max_row(ws) + 1):
+                    rid = ws.cell(r, 1).value
+                    if r == target_row or rid is None or str(rid).strip().startswith("//"):
+                        continue
+                    if str(ws.cell(r, ec["控制开关"]).value).strip().upper() == "TRUE":
+                        ws.cell(r, ec["控制开关"], "FALSE")
+                        alias = ws.cell(r, 2).value
+                        off.append(alias)
+                        end_v = ws.cell(r, ec["结束时间"]).value
+                        if end_v and start_time and str(end_v) >= str(start_time):
+                            still_live.append(alias)
+                if off:
+                    log(f"events: 控制开关 — {tgt_evt} TRUE, switched off {off}.")
+                if still_live:
+                    log(f"events: WARNING — switched off {still_live} although their 结束时间 is on/after "
+                        f"{tgt_evt}'s start; check they are not still running.")
                 
-                # Col 6: Control switch = TRUE for new event
-                ws.cell(target_row, 6, "TRUE")
-                
-                # Col 8-11: Dates from GUI
-                if start_time:
-                    ws.cell(target_row, 8, start_time)
-                if end_time:
-                    ws.cell(target_row, 9, end_time)
-                if near_end_time:
-                    ws.cell(target_row, 10, near_end_time)
-                if close_time:
-                    ws.cell(target_row, 11, close_time)
+                # Dates from GUI
+                for key, val in (("开始时间", start_time), ("结束时间", end_time),
+                                 ("临近结束提示时间", near_end_time), ("入口关闭时间", close_time)):
+                    if val:
+                        ws.cell(target_row, ec[key], val)
                 
                 modified = True
         
@@ -2551,6 +2598,7 @@ def update_events_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
         # ========== Sheet 2: event_type ==========
         if "event_type" in wb.sheetnames:
             ws = wb["event_type"]
+            c_enum = header_col(ws, "类型枚举")
             exists, _ = check_and_handle_existing(ws, "event_type", tgt_evt)
             if exists:
                 modified = True
@@ -2558,7 +2606,7 @@ def update_events_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                 src_row = None
                 real_max = get_real_max_row(ws)
                 for r in range(2, real_max + 1):
-                    val = ws.cell(r, 3).value  # Col 3 is the enum
+                    val = ws.cell(r, c_enum).value
                     if val and src_lower in str(val).lower():
                         src_row = r
                         break
@@ -2711,15 +2759,10 @@ def update_events_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                     
                     log(f"event_post: Added row {new_row} for {tgt_evt}.")
                     
-                    # Update switches: last two = TRUE, rest = FALSE
-                    # new_row is the last row.
+                    # Switches: last two rows TRUE, rest FALSE
+                    c_sw = header_col(ws, "后处理开关")
                     for r in range(2, new_row + 1):
-                        # Switch is in Column 3
-                        # We want row new_row and new_row-1 to be TRUE
-                        if r >= (new_row - 1):
-                            ws.cell(r, 3, "TRUE")
-                        else:
-                            ws.cell(r, 3, "FALSE")
+                        ws.cell(r, c_sw, "TRUE" if r >= (new_row - 1) else "FALSE")
                     log(f"event_post: Set TRUE for last two rows in switch column.")
                     
                     modified = True
@@ -2809,20 +2852,19 @@ def update_events_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                         dst_c.value = swap_name(old_val)
                         copy_cell_format(src_c, dst_c)
                     
-                    # Col 3: Switch = TRUE
-                    ws.cell(target_row, 3, "TRUE")
+                    c_sw = header_col(ws, "开关", required=False)  # absent in WorkSpcae_FC
+                    c_icon, c_key, c_dl = (header_col(ws, n) for n in ("成就Icon", "成就详情", "分享链接列表"))
+                    if c_sw:
+                        ws.cell(target_row, c_sw, "TRUE")
+                    src_icon = ws.cell(src_row, c_icon).value
+                    ws.cell(target_row, c_icon, swap_name(src_icon) if src_icon else f"{tgt_pascal}活动成就")
+                    ws.cell(new_row, c_key, f"ACHIEVEMENT_{tgt_upper}")
                     
-                    # Col 4: Icon - swap name
-                    ws.cell(target_row, 4, f"{tgt_pascal}活动成就" if not ws.cell(src_row, 4).value else swap_name(ws.cell(src_row, 4).value))
-                    
-                    # Col 5: Localization key
-                    ws.cell(new_row, 5, f"ACHIEVEMENT_{tgt_upper}")
-                    
-                    # Col 6: DeepLink - auto increment
-                    last_deeplink = get_last_numeric_id(ws, 6)
-                    last_deeplink = branch_ids.bump(last_deeplink + 1, "events.xlsx", achieve_sheet, 6, branch_ids.header_of(ws, 6),
+                    # DeepLink - auto increment
+                    last_deeplink = get_last_numeric_id(ws, c_dl)
+                    last_deeplink = branch_ids.bump(last_deeplink + 1, "events.xlsx", achieve_sheet, c_dl, branch_ids.header_of(ws, c_dl),
                                                     what="events 活动成就 DeepLink ID") - 1
-                    ws.cell(new_row, 6, last_deeplink + 1)
+                    ws.cell(new_row, c_dl, last_deeplink + 1)
                     
                     log(f"activity_achievement: Added row {new_row} for {tgt_evt}.")
                     modified = True
@@ -3030,12 +3072,13 @@ def update_item_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
         if "item" in wb.sheetnames:
             ws = wb["item"]
             real_max = get_real_max_row(ws)
+            c_name = header_col(ws, "名字")
             
             # Find source items
             src_rows = []
             for r in range(2, real_max + 1):
                 alias_val = str(ws.cell(r, 2).value or "").lower()
-                name_val = str(ws.cell(r, 5).value or "").lower()
+                name_val = str(ws.cell(r, c_name).value or "").lower()
                 
                 match = False
                 if src_evt.lower() in alias_val or src_evt.lower() in name_val:
@@ -3064,14 +3107,14 @@ def update_item_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
                 id_map = {}
                 for sr in src_rows:
                     src_id = str(ws.cell(sr, 1).value or "").replace("//", "").strip()
-                    src_name_suffix = _strip_event_name(ws.cell(sr, 5).value, src_evt)
+                    src_name_suffix = _strip_event_name(ws.cell(sr, c_name).value, src_evt)
                     src_alias_suffix = _strip_event_name(ws.cell(sr, 2).value, src_evt)
 
                     for tr in range(2, real_max + 1):
                         tgt_id = str(ws.cell(tr, 1).value or "").replace("//", "").strip()
                         if tgt_id == src_id: continue # Same ID means it's likely the same row or a duplicate
 
-                        tgt_name_suffix = _strip_event_name(ws.cell(tr, 5).value, tgt_evt)
+                        tgt_name_suffix = _strip_event_name(ws.cell(tr, c_name).value, tgt_evt)
                         tgt_alias_suffix = _strip_event_name(ws.cell(tr, 2).value, tgt_evt)
 
                         # Match by normalized suffix (exact, not substring — avoids "宝箱" matching "金币宝箱")
@@ -3433,6 +3476,7 @@ def update_event_shop_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
         if shop_sheet in wb.sheetnames:
             ws_shop = wb[shop_sheet]
             real_max = get_real_max_row(ws_shop)
+            c_goods = header_col(ws_shop, "售卖的商品ID列表")
             
             # Check if target shop already exists
             exists, target_row_idx = check_and_handle_existing(ws_shop, "event_shop", tgt_evt)
@@ -3443,7 +3487,7 @@ def update_event_shop_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                     ws_shop.cell(target_row_idx, 1, int(event_id))
                 # Update Item List
                 if new_item_ids:
-                    ws_shop.cell(target_row_idx, 4, ",".join(map(str, new_item_ids)))
+                    ws_shop.cell(target_row_idx, c_goods, ",".join(map(str, new_item_ids)))
                 modified = True
                 src_row = None # Skip cloning logic
             else:
@@ -3470,7 +3514,7 @@ def update_event_shop_excel(proj_root, src_evt, tgt_evt, root_path, step_index):
                 
                 # Update Item List (Col 4)
                 if new_item_ids:
-                    ws_shop.cell(new_row, 4, ",".join(map(str, new_item_ids)))
+                    ws_shop.cell(new_row, c_goods, ",".join(map(str, new_item_ids)))
                 
                 log(f"event_shop: Added shop row {new_row} for {tgt_evt}.")
                 
@@ -3543,13 +3587,15 @@ def update_icon_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
             wb_item = openpyxl.load_workbook(item_path, data_only=True)
             if "item" in wb_item.sheetnames:
                 ws_item = wb_item["item"]
+                c_name = header_col(ws_item, "名字")
+                c_s, c_m, c_l = (header_col(ws_item, n) for n in ITEM_ICON_HEADERS)
                 for r in range(2, ws_item.max_row + 1):
                     alias = str(ws_item.cell(r, 2).value or "")
-                    name = str(ws_item.cell(r, 5).value or "")
+                    name = str(ws_item.cell(r, c_name).value or "")
                     if tgt_evt.lower() in alias.lower() or tgt_evt.lower() in name.lower():
-                        icon7 = str(ws_item.cell(r, 7).value or "").strip()
-                        icon8 = str(ws_item.cell(r, 8).value or "").strip()
-                        icon9 = str(ws_item.cell(r, 9).value or "").strip()
+                        icon7 = str(ws_item.cell(r, c_s).value or "").strip()
+                        icon8 = str(ws_item.cell(r, c_m).value or "").strip()
+                        icon9 = str(ws_item.cell(r, c_l).value or "").strip()
                         if icon7: required_tgt_icons.add(icon7)
                         if icon8: required_tgt_icons.add(icon8)
                         if icon9: required_tgt_icons.add(icon9)
@@ -4629,12 +4675,13 @@ def update_asset_ref_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
         # === Part 2: Clone achievement row ===
         achieve_src_row = None
         max_chronicle = 0
+        c_path = header_col(ws_main, "资源路径")
         
         for r in range(1, ws_main.max_row + 1):
             cell1 = str(ws_main.cell(r, 1).value or "")  # type: ignore
             if cell1.strip().upper() == f"ACHIEVEMENT_E_{src_upper}":
                 achieve_src_row = r
-            cell3 = str(ws_main.cell(r, 3).value or "")  # type: ignore
+            cell3 = str(ws_main.cell(r, c_path).value or "")  # type: ignore
             chronicle_match = re.search(r'icon_Chronicle(\d+)', cell3, re.IGNORECASE)
             if chronicle_match:
                 num = int(chronicle_match.group(1))
@@ -4658,8 +4705,8 @@ def update_asset_ref_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
                 log(f"asset_ref [achievement]: ACHIEVEMENT_E_{tgt_upper} already exists. Skipping.")
             else:
                 new_chronicle = max_chronicle + 1
-                f_chron, f_label = branch_ids.foreign_max_suffix("asset_ref.xlsx", ws_main.title, 3, r"(?i)icon_Chronicle(\d+)",
-                                                                 header=branch_ids.header_of(ws_main, 3))
+                f_chron, f_label = branch_ids.foreign_max_suffix("asset_ref.xlsx", ws_main.title, c_path, r"(?i)icon_Chronicle(\d+)",
+                                                                 header=branch_ids.header_of(ws_main, c_path))
                 if f_chron is not None and f_chron >= new_chronicle:
                     log(f"[branch IDs] asset_ref icon_Chronicle: {f_label} already uses up to {f_chron}; "
                         f"using {f_chron + 1} instead of {new_chronicle}.")
@@ -4688,7 +4735,7 @@ def update_asset_ref_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
                     src_c = ws_main.cell(achieve_src_row, c)
                     old_val = src_c.value  # type: ignore
                     new_val = swap_name(old_val)
-                    if c == 3 and isinstance(new_val, str):
+                    if c == c_path and isinstance(new_val, str):
                         new_val = re.sub(r'icon_Chronicle\d+', f'icon_Chronicle{new_chronicle}', new_val)
                     dst_c = ws_main.cell(new_row, c)
                     dst_c.value = new_val  # type: ignore
@@ -4985,58 +5032,104 @@ def update_store_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
         gift_id_map = {}  # old_id → new_id for internal remapping
         
         if ws_g:
-            src_gift_rows = []
-            for r in range(2, ws_g.max_row + 1):
-                row_text = ""
-                for c in [2, 21, 29]:  # Alias, 依赖活动, 推荐条件
-                    row_text += " " + str(ws_g.cell(r, c).value or "")  # type: ignore
-                if src_evt.upper() in row_text.upper() or src_evt in row_text:
-                    id_val = ws_g.cell(r, 1).value  # type: ignore
-                    if id_val and not str(id_val).startswith("//"):
-                        src_gift_rows.append(r)
-                        old_gift_ids.append(str(int(id_val)))
-            
+            # Columns by header (row 1, first line), never by position: workspaces differ
+            # (开关$LNHC2 sits at G in some, at the end or absent in others).
+            g_hdr = {}
+            for c in range(1, ws_g.max_column + 1):
+                h = str(ws_g.cell(1, c).value or "").split("\n")[0].strip()
+                if h and h not in g_hdr:
+                    g_hdr[h] = c
+
+            def g_col(name):
+                c = g_hdr.get(name)
+                if c is None:
+                    log(f"recommend_gift: WARNING — no '{name}' column; skipping that column.")
+                return c
+
+            C_ID, C_ALIAS = 1, g_col("Alias")
+            C_DEP, C_SWITCH = g_col("依赖活动"), g_col("开关")
+            C_START, C_END = g_col("开始时间"), g_col("结束时间")
+            # Columns holding gift IDs that must follow the new numbering
+            id_ref_cols = {c for c in (g_col("合并购买关系"), g_col("互斥组"), g_col("属性继承"),
+                                       g_col("公式"), g_col("标签公式")) if c}
+            evt_alias_re = re.compile(r"^[A-Za-z]+\d{4}")
+            id_token_re = re.compile(r"(?<![\d.])\d{4,6}(?![\d.])")
+
+            def is_gift_row(r):
+                v = ws_g.cell(r, C_ID).value
+                return v is not None and not str(v).strip().startswith("//")
+
+            def rows_of(evt):
+                out = []
+                for r in range(2, ws_g.max_row + 1):
+                    text = " ".join(str(ws_g.cell(r, c).value or "") for c in (C_ALIAS, C_DEP) if c)
+                    if evt.lower() in text.lower() and is_gift_row(r):
+                        out.append(r)
+                return out
+
+            def remap_refs(val):
+                if val is None or not gift_id_map:
+                    return val
+                if isinstance(val, (int, float)):
+                    return int(gift_id_map.get(str(int(val)), val))
+                return id_token_re.sub(lambda m: gift_id_map.get(m.group(0), m.group(0)), str(val))
+
+            end_date = str(end_time).split(" ")[0] if end_time else ""
+
+            def new_start(old):
+                return start_time if (old is not None and start_time) else old
+
+            def new_end(old):
+                # Keeps the row's own time of day (23:44:59); trigger gifts stay blank
+                if old is None or not end_date:
+                    return old
+                s = str(old)
+                return f"{end_date} {s.split(' ')[-1]}" if " " in s else end_date
+
+            if (C_START or C_END) and not (start_time and end_time):
+                log("recommend_gift: WARNING — no start/end time entered; 开始时间/结束时间 keep the source event's dates.")
+
+            src_gift_rows = rows_of(src_evt)
+            old_gift_ids = [str(int(ws_g.cell(r, C_ID).value)) for r in src_gift_rows]
+
             if src_gift_rows:
                 exists, row_idx = check_and_handle_existing(ws_g, "recommend_gift", tgt_evt)
                 if exists:
-                    # Reconstruct new_gift_ids from the target's OWN current rows (not
-                    # old_gift_ids, which holds src_evt's — wrong ids in a true clone,
-                    # only coincidentally right when src==tgt). Without this, Part 4
-                    # (event_gift_style) sees an empty gift_id_map and skips completely
-                    # — no log, no warning, forever, even if style rows are genuinely
-                    # missing. Confirmed live: merge2608 has all 18 recommend_gift rows
-                    # but zero event_gift_style rows, and every reopen silently re-skips.
-                    for r in range(2, ws_g.max_row + 1):
-                        row_text = ""
-                        for c in [2, 21, 29]:
-                            row_text += " " + str(ws_g.cell(r, c).value or "")
-                        if tgt_evt.upper() in row_text.upper() or tgt_evt in row_text:
-                            id_val = ws_g.cell(r, 1).value
-                            if id_val and not str(id_val).startswith("//"):
-                                new_gift_ids.append(str(int(id_val)))
-                    src_gift_rows = [] # Skip cloning
+                    # Reconstruct new_gift_ids from the target's own rows so Part 4
+                    # (event_gift_style) still checks them on a reopen / re-run.
+                    tgt_rows = rows_of(tgt_evt)
+                    new_gift_ids = [str(int(ws_g.cell(r, C_ID).value)) for r in tgt_rows]
+                    # Re-run with a corrected duration: dates follow the latest entry
+                    changed = 0
+                    for r in tgt_rows:
+                        for c, fn in ((C_START, new_start), (C_END, new_end)):
+                            if c:
+                                old = ws_g.cell(r, c).value
+                                new = fn(old)
+                                if new != old:
+                                    ws_g.cell(r, c).value = new
+                                    changed += 1
+                    if changed:
+                        log(f"recommend_gift: Updated {changed} 开始时间/结束时间 cell(s) on {tgt_evt}'s existing rows.")
+                        modified = True
+                    src_gift_rows = []  # Skip cloning
                 else:
                     # Next ID = max of the event-gift ID band (below 18000), NOT of a row
-                    # range. Event gifts live in 9xxx-11xxx; 18xxx is the non-event block
-                    # (周末礼包, 节日BP推荐 184xx, 全屏礼包 185xx...). Those non-event rows
-                    # are interleaved with the event rows in some workspaces and the old
-                    # "// 活动商店与进度礼包" marker this used to key off is absent in
-                    # WorkSpcae_NE (and now WorkSpcae_Design), so a row-range max picked
-                    # up 18518 and Merge2611 got 18519+ instead of 11609+.
+                    # range: 18xxx is the non-event block (周末礼包, 节日BP推荐, 全屏礼包...).
                     # ponytail: fixed 18000 ceiling; revisit if event IDs ever reach 17xxx.
                     EVENT_GIFT_ID_CEILING = 18000
                     all_gift_ids = set()
                     max_gift_id = 0
                     for r in range(2, ws_g.max_row + 1):
                         try:
-                            num = int(ws_g.cell(r, 1).value)  # type: ignore
+                            num = int(ws_g.cell(r, C_ID).value)  # type: ignore
                         except (ValueError, TypeError):
                             continue
                         all_gift_ids.add(num)
                         if num < EVENT_GIFT_ID_CEILING and num > max_gift_id:
                             max_gift_id = num
 
-                    max_gift_id = branch_ids.bump(max_gift_id + 1, "store.xlsx", ws_g.title, 1, branch_ids.header_of(ws_g, 1),
+                    max_gift_id = branch_ids.bump(max_gift_id + 1, "store.xlsx", ws_g.title, C_ID, branch_ids.header_of(ws_g, C_ID),
                                                   hi=EVENT_GIFT_ID_CEILING, what="recommend_gift event gift ID") - 1
                     clash = [max_gift_id + 1 + i for i in range(len(old_gift_ids))
                              if max_gift_id + 1 + i in all_gift_ids]
@@ -5044,73 +5137,78 @@ def update_store_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
                         raise RuntimeError(f"recommend_gift: new IDs {clash} already used elsewhere in the sheet")
 
                     log(f"recommend_gift: Event-gift max ID (< {EVENT_GIFT_ID_CEILING}) = {max_gift_id}")
-                    
-                    # Build old→new ID map
+
                     for i, old_id in enumerate(old_gift_ids):
                         new_id = str(max_gift_id + 1 + i)
                         gift_id_map[old_id] = new_id
                         new_gift_ids.append(new_id)
-                    
+
                     log(f"recommend_gift: ID map ({len(gift_id_map)} entries): {list(gift_id_map.items())[:4]}...")
-                    
-                    # Insert after the last event row (not at sheet end)
-                    last_gift_src = src_gift_rows[-1]
-                    insert_row = last_gift_src + 1
-                    # Walk forward to find the actual last event row
-                    for r in range(ws_g.max_row, last_gift_src, -1):
-                        alias = str(ws_g.cell(r, 2).value or "")  # type: ignore
-                        id_val = ws_g.cell(r, 1).value  # type: ignore
-                        if id_val and not str(id_val).startswith("//") and alias:
+
+                    # Append after the last gift row of the sheet
+                    insert_row = src_gift_rows[-1] + 1
+                    for r in range(ws_g.max_row, src_gift_rows[-1], -1):
+                        if is_gift_row(r) and C_ALIAS and ws_g.cell(r, C_ALIAS).value:
                             insert_row = r + 1
                             break
-                    
-                    # Derive end_time from source event's actual end_time (23:44:59 pattern)
-                    src_end_time = None
-                    src_start_time = None
-                    if src_gift_rows:
-                        src_end_time = ws_g.cell(src_gift_rows[0], 13).value  # type: ignore
-                        src_start_time = ws_g.cell(src_gift_rows[0], 12).value  # type: ignore
-                    
-                    # Columns that need internal ID remapping
-                    remap_cols = {4, 7, 16}  # 合并购买关系, 互斥组, 属性继承
-                    
+
                     for i, src_r in enumerate(src_gift_rows):
                         for c in range(1, ws_g.max_column + 1):
                             src_c = ws_g.cell(src_r, c)
                             old_val = src_c.value  # type: ignore
-
-                            if c == 1:
-                                # Replace ID
-                                old_id_str = str(int(old_val))
-                                new_val = int(gift_id_map.get(old_id_str, old_val))
-                            elif c in remap_cols:
-                                # Remap internal cross-references
-                                new_val = remap_ids_in_cell(old_val, gift_id_map)
-                            elif c == 12 and start_time:
-                                # Start time from extra_args
-                                new_val = start_time
-                            elif c == 13 and src_end_time is not None:
-                                # Derive end_time: use target event end date + source time portion
-                                # Source end_time has the correct time portion (e.g. 23:44:59)
-                                src_end_str = str(src_end_time)
-                                if end_time and " " in src_end_str:
-                                    # Use end date from extra_args + time from source
-                                    src_time_part = src_end_str.split(" ")[-1]
-                                    end_date = str(end_time).split(" ")[0] if " " in str(end_time) else str(end_time)
-                                    new_val = f"{end_date} {src_time_part}"
-                                else:
-                                    new_val = swap_name(old_val)
+                            if c == C_ID:
+                                new_val = int(gift_id_map[str(int(old_val))])
+                            elif c in id_ref_cols:
+                                new_val = remap_refs(swap_name(old_val))
+                            elif c == C_START:
+                                new_val = new_start(old_val)
+                            elif c == C_END:
+                                new_val = new_end(old_val)
                             else:
                                 new_val = swap_name(old_val)
-
                             dst_c = ws_g.cell(insert_row + i, c)
                             dst_c.value = new_val  # type: ignore
                             copy_cell_format(src_c, dst_c)
+
+                    # A source ID left in an ID-reference column means it pointed outside its own block
+                    leftovers = sorted({tok for r in range(insert_row, insert_row + len(src_gift_rows))
+                                        for c in id_ref_cols
+                                        for tok in id_token_re.findall(str(ws_g.cell(r, c).value or ""))
+                                        if tok in gift_id_map})
+                    if leftovers:
+                        log(f"recommend_gift: WARNING — source IDs still referenced after remap: {leftovers}")
 
                     log(f"recommend_gift: Cloned {len(src_gift_rows)} rows at R{insert_row}. IDs {new_gift_ids[0]}-{new_gift_ids[-1]}")
                     modified = True
             else:
                 log(f"recommend_gift: No rows found for {src_evt}")
+
+            # 开关: only event gift rows — target TRUE, every other event FALSE.
+            # Non-event rows (集卡, 全屏礼包, 周末礼包...) are never touched.
+            if C_SWITCH and C_ALIAS and rows_of(tgt_evt):
+                tgt_set = set(rows_of(tgt_evt))
+                on, off, still_live = 0, 0, set()
+                for r in range(2, ws_g.max_row + 1):
+                    alias = str(ws_g.cell(r, C_ALIAS).value or "")
+                    if not is_gift_row(r) or not evt_alias_re.match(alias):
+                        continue
+                    cur = str(ws_g.cell(r, C_SWITCH).value).strip().upper()
+                    want = "TRUE" if r in tgt_set else "FALSE"
+                    if cur != want:
+                        ws_g.cell(r, C_SWITCH).value = want
+                        if want == "TRUE":
+                            on += 1
+                        else:
+                            off += 1
+                            end_v = ws_g.cell(r, C_END).value if C_END else None
+                            if end_v and start_time and str(end_v) >= str(start_time):
+                                still_live.add(evt_alias_re.match(alias).group(0))
+                if on or off:
+                    log(f"recommend_gift: 开关 — {on} row(s) of {tgt_evt} set TRUE, {off} other event row(s) set FALSE.")
+                    modified = True
+                if still_live:
+                    log(f"recommend_gift: WARNING — switched off {sorted(still_live)} although their 结束时间 is on/after "
+                        f"{tgt_evt}'s start; check they are not still running.")
         
         # =====================================================
         # Part 4: event_gift_style — clone 12 rows (first 12 gift IDs)
@@ -5246,12 +5344,13 @@ def update_store_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
                     log(f"store_package (featured combo): could not find {tgt_evt}'s primary currency in item.xlsx — skipping.")
                 else:
                     currency_pattern = re.compile(r'([A-Za-z]+\d{4}(?:能量|代币)):(\d+)')
+                    c_content = header_col(ws_p, "内容")
                     combo_updated = 0
                     for r in range(2, ws_p.max_row + 1):
                         alias = str(ws_p.cell(r, 2).value or "")
                         if "三方支付组合礼包" not in alias:
                             continue  # only the shared featured-combo-pack slot, never per-event historical rows
-                        content = ws_p.cell(r, 3).value  # type: ignore
+                        content = ws_p.cell(r, c_content).value  # type: ignore
                         if not content:
                             continue
                         content_str = str(content)
@@ -5259,7 +5358,7 @@ def update_store_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
                         if m and m.group(1) != tgt_currency_alias:
                             old_ref, qty = m.group(1), m.group(2)
                             new_content = content_str.replace(f"{old_ref}:{qty}", f"{tgt_currency_alias}:{qty}")
-                            ws_p.cell(r, 3, new_content)  # type: ignore
+                            ws_p.cell(r, c_content, new_content)  # type: ignore
                             combo_updated += 1
                             log(f"store_package: Featured combo pack R{r} (ID {ws_p.cell(r, 1).value}) "
                                 f"'{old_ref}' -> '{tgt_currency_alias}'")
@@ -5455,7 +5554,7 @@ def update_pack_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
 
 
 def get_event_time_range(proj_root, event_name):
-    """Return (start_str, end_str) for event_name from events.xlsx cols H/I, or (None, None)."""
+    """Return (start_str, end_str) for event_name from events.xlsx 开始时间/结束时间, or (None, None)."""
     import openpyxl
 
     events_path = os.path.join(proj_root, "design", "DesignData", WORKSPACE_NAME, "design", "events.xlsx")
@@ -5464,6 +5563,7 @@ def get_event_time_range(proj_root, event_name):
     try:
         wb = openpyxl.load_workbook(events_path, data_only=True)
         ws = wb["events"]
+        c_start, c_end = header_col(ws, "开始时间"), header_col(ws, "结束时间")
     except Exception:
         return None, None
 
@@ -5471,8 +5571,8 @@ def get_event_time_range(proj_root, event_name):
     for r in range(2, ws.max_row + 1):
         alias = str(ws.cell(r, 2).value or "").lower()
         if evt_lower in alias:
-            return (str(ws.cell(r, 8).value or "").strip() or None,
-                    str(ws.cell(r, 9).value or "").strip() or None)
+            return (str(ws.cell(r, c_start).value or "").strip() or None,
+                    str(ws.cell(r, c_end).value or "").strip() or None)
     return None, None
 
 
@@ -5920,10 +6020,11 @@ def update_sys_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
     try:
         wb_evt = openpyxl.load_workbook(events_path, data_only=True)
         ws_a = wb_evt["活动成就"]
+        c_icon, c_dl = header_col(ws_a, "成就Icon"), header_col(ws_a, "分享链接列表")
         for r in range(2, ws_a.max_row + 1):
-            alias_val = str(ws_a.cell(r, 4).value or "").lower()
+            alias_val = str(ws_a.cell(r, c_icon).value or "").lower()
             if tgt_evt.lower() in alias_val:
-                tgt_achievement_dl_id = ws_a.cell(r, 6).value
+                tgt_achievement_dl_id = ws_a.cell(r, c_dl).value
                 break
         wb_evt.close()
     except Exception as e:
@@ -6225,6 +6326,8 @@ def get_quiz_prefix_from_mini_mgr(proj_root):
 # like the questions themselves, so it stays meaningful across branches — unlike a
 # local JSON file, which would only ever describe one machine's one checkout.
 BATCH_MARKER_COL = 9
+QUIZ_LANG_HEADERS = (("英语", "en"), ("德语", "de"), ("西班牙语", "es"), ("荷兰语", "nl"),
+                     ("瑞典语", "sv"), ("法语", "fr"), ("丹麦语", "da"))
 
 
 def _questions_module_for_batch(batch_number):
@@ -6436,6 +6539,11 @@ def update_localization_quiz_excel(proj_root, log_dir, step_index, questions_sou
             log("Error: 'Quiz' or 'Quiz_备份' sheet not found in localization_quiz.xlsx")
             return False
         ws_live = wb["Quiz"]
+        # Language columns by header; the batch marker sits in the first unheaded column
+        lang_cols = [(header_col(ws_live, h), lang) for h, lang in QUIZ_LANG_HEADERS]
+        if ws_live.cell(1, BATCH_MARKER_COL).value:
+            raise RuntimeError(f"Quiz column {BATCH_MARKER_COL} now has a header "
+                               f"('{ws_live.cell(1, BATCH_MARKER_COL).value}'); move BATCH_MARKER_COL past it.")
         ws_backup = wb["Quiz_备份"]
 
         live_id = str(ws_live.cell(2, 1).value or "")
@@ -6447,7 +6555,7 @@ def update_localization_quiz_excel(proj_root, log_dir, step_index, questions_sou
             # version of this tool (missing translations and/or the batch marker column),
             # re-run only the write step (same content, same row positions) to backfill,
             # rather than silently leaving those columns incomplete forever.
-            has_translations = bool(ws_live.cell(2, 3).value)  # German column
+            has_translations = bool(ws_live.cell(2, dict((l, c) for c, l in lang_cols)["de"]).value)
             live_marker = ws_live.cell(2, BATCH_MARKER_COL).value
             has_marker = isinstance(live_marker, (int, float))
             same_batch = batch_number is None or (has_marker and int(live_marker) == batch_number)
@@ -6489,8 +6597,6 @@ def update_localization_quiz_excel(proj_root, log_dir, step_index, questions_sou
             for c in range(1, max(ws_live.max_column, BATCH_MARKER_COL) + 1):
                 ws_live.cell(r, c).value = None
 
-        # Sheet columns: 1=key, 2=English, 3=German, 4=Spanish, 5=Dutch, 6=Swedish, 7=French, 8=Danish.
-        LANG_COLS = [(2, "en"), (3, "de"), (4, "es"), (5, "nl"), (6, "sv"), (7, "fr"), (8, "da")]
 
         def cell_text(field_value, lang):
             # Supports both the translated {"en": ..., "de": ..., ...} shape and a
@@ -6505,7 +6611,7 @@ def update_localization_quiz_excel(proj_root, log_dir, step_index, questions_sou
             ws_live.cell(row, 1).value = f"{prefix}_Q_{qnum}_TITLE"
             ws_live.cell(row + 1, 1).value = f"{prefix}_Q_{qnum}_OPT1"
             ws_live.cell(row + 2, 1).value = f"{prefix}_Q_{qnum}_OPT2"
-            for col, lang in LANG_COLS:
+            for col, lang in lang_cols:
                 ws_live.cell(row, col).value = cell_text(q["question"], lang)
                 ws_live.cell(row + 1, col).value = cell_text(q["opt1"], lang)
                 ws_live.cell(row + 2, col).value = cell_text(q["opt2"], lang)
@@ -6568,10 +6674,11 @@ def update_answer_challenge_quiz_excel(proj_root, log_dir, step_index, questions
             log("Error: '题目' sheet not found in answer_challenge.xlsx")
             return False
         ws = wb["题目"]
+        qc = header_cols(ws, "题目类别", "难度类型", "正确答案", "题目内容", "选项1", "选项2")
 
         # force: localization_quiz.xlsx was just rewritten, so correct_index must follow it
         # even when the prefix is unchanged (another batch, or a backfill).
-        existing_id = str(ws.cell(2, 6).value or "")
+        existing_id = str(ws.cell(2, qc["题目内容"]).value or "")
         if existing_id.startswith(prefix + "_") and not force:
             log(f"题目 sheet already references {prefix}. Nothing to do.")
             return True
@@ -6593,12 +6700,12 @@ def update_answer_challenge_quiz_excel(proj_root, log_dir, step_index, questions
             tier_counters[tier] += 1
             ws.cell(row, 1).value = question_id
             ws.cell(row, 2).value = sort_order
-            ws.cell(row, 3).value = q["category"]
-            ws.cell(row, 4).value = tier
-            ws.cell(row, 5).value = q["correct_index"]
-            ws.cell(row, 6).value = f"{prefix}_Q_{qnum}_TITLE"
-            ws.cell(row, 7).value = f"{prefix}_Q_{qnum}_OPT1"
-            ws.cell(row, 8).value = f"{prefix}_Q_{qnum}_OPT2"
+            ws.cell(row, qc["题目类别"]).value = q["category"]
+            ws.cell(row, qc["难度类型"]).value = tier
+            ws.cell(row, qc["正确答案"]).value = q["correct_index"]
+            ws.cell(row, qc["题目内容"]).value = f"{prefix}_Q_{qnum}_TITLE"
+            ws.cell(row, qc["选项1"]).value = f"{prefix}_Q_{qnum}_OPT1"
+            ws.cell(row, qc["选项2"]).value = f"{prefix}_Q_{qnum}_OPT2"
             row += 1
             sort_order += 1
 
@@ -7472,11 +7579,16 @@ def _lookup_event_id_and_start(proj_root, evt_name, exclude_id=None, workspace=N
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     found = (None, None)
     alias_re = re.compile(rf'^{re.escape(evt_name)}(?!\d)', re.IGNORECASE)
-    for row in wb["events"].iter_rows(min_row=2, max_col=8, values_only=True):
-        eid = str(row[0] or "").replace("//", "").strip()
-        if eid and alias_re.match(str(row[1] or "").strip()) and eid != exclude_id:
-            found = (eid, str(row[7] or ""))
-    wb.close()
+    try:
+        rows = wb["events"].iter_rows(values_only=True)
+        hdr = [str(h or "").split("\n")[0].strip() for h in next(rows, ())]
+        i_start = hdr.index("开始时间")
+        for row in rows:
+            eid = str(row[0] or "").replace("//", "").strip()
+            if eid and alias_re.match(str(row[1] or "").strip()) and eid != exclude_id:
+                found = (eid, str(row[i_start] or ""))
+    finally:
+        wb.close()
     return found
 
 
@@ -7632,9 +7744,11 @@ def _chronicle_numbers(proj_root, src_evt, tgt_evt):
     found = {}
     if "key_asset" in wb.sheetnames:
         want = {f"ACHIEVEMENT_E_{src_evt.upper()}": "src", f"ACHIEVEMENT_E_{tgt_evt.upper()}": "tgt"}
-        for row in wb["key_asset"].iter_rows(min_col=1, max_col=3, values_only=True):
+        rows = wb["key_asset"].iter_rows(values_only=True)
+        i_path = [str(h or "").split("\n")[0].strip() for h in next(rows, ())].index("资源路径")
+        for row in rows:
             key = str(row[0] or "").replace("//", "").strip().upper()
-            m = re.search(r'icon_Chronicle(\d+)', str(row[2] or ""), re.IGNORECASE)
+            m = re.search(r'icon_Chronicle(\d+)', str(row[i_path] or ""), re.IGNORECASE)
             if m:
                 for k, role in want.items():
                     if key == k:
