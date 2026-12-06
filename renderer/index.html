@@ -91,6 +91,10 @@
         <span class="icon-chip chip-violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="12" height="16" rx="2"/><path d="M9 3h10a2 2 0 0 1 2 2v12"/><path d="M7 10h4M7 14h4"/></svg></span>
         <span class="btn-text">Album Collection</span>
       </button>
+      <button class="menu-btn chip-amber" data-view="event-packs-view" data-rank="A" title="Event Packs">
+        <span class="icon-chip chip-amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="13" rx="1"/><path d="M12 8v13M3 12h18M12 8C10 4 6 4 7 7c.6 1.6 5 1 5 1s4.4.6 5-1c1-3-3-3-5 1"/></svg></span>
+        <span class="btn-text">Event Packs</span>
+      </button>
         </div>
       </div>
 
@@ -688,6 +692,76 @@
       <div class="stacked-card xm-hidden" id="album-result-card">
         <h2 class="card-title">Result <span id="album-result-mode" class="xm-mode"></span></h2>
         <pre class="xm-pre" id="album-result"></pre>
+      </div>
+    </section>
+
+    <!-- EVENT PACKS VIEW -->
+    <section id="event-packs-view" class="main-container view" data-accent="amber" aria-labelledby="ep-heading">
+      <div class="header-section">
+        <span class="view-glyph" aria-hidden="true">♦</span>
+        <span class="view-eyebrow">Regular Update</span>
+        <h1 id="ep-heading" class="header-title">Event Packs (活动礼包)</h1>
+        <p class="header-subtitle">Points an A/B/C/D condition slot at an event and gives it its stage gift packs: recommend_gift block, condition params, and both event_gift_style sheets.</p>
+      </div>
+
+      <details class="stacked-card info-disclosure as-card">
+        <summary>
+          <span class="info-disclosure-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg></span>
+          <span>What this tab does — and what stays manual</span>
+          <svg class="info-disclosure-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+        </summary>
+        <div class="info-disclosure-body">
+          <p class="settings-hint">
+            <strong>Slot:</strong> the letter written in the gifts' 开放条件 (<code>A-活动礼包模板条件-…</code>) is the slot. A/B hold 3 packs, C/D hold 4.
+            A new event clones the latest event of the same game type and keeps its letter, unless the previous event already uses it —
+            then <em>Switch slot</em> moves it to the partner letter (A↔B, C↔D) and onto that letter's store_recharge prices.
+          </p>
+          <p class="settings-hint">
+            <strong>Writes:</strong> store/recommend_gift (a new block, or dates / ranges / 开关 on a re-run), condition/condition 条件参数 of the slot
+            (event ID, progress, day, gift IDs), store + ui_dec event_gift_style (missing rows only). Main Events step 15 runs the same code.
+          </p>
+          <p class="settings-hint">
+            <strong>Manual:</strong> prices and pack contents (shared per letter) and the progress thresholds (prefilled from the source's slot when found — check them).
+          </p>
+        </div>
+      </details>
+
+      <div class="stacked-card">
+        <h2 class="card-title">Event</h2>
+        <div class="form-row"><label class="form-label" for="ep-target">Event</label><select id="ep-target" class="text-input"></select></div>
+        <div class="form-row"><label class="form-label" for="ep-source">Clone from</label><select id="ep-source" class="text-input"></select></div>
+        <div class="form-row"><label class="form-label" for="ep-progress">Progress per stage</label><input type="text" id="ep-progress" class="text-input mono" placeholder="300, 1500, 2700" /></div>
+        <div class="form-row"><label class="form-label" for="ep-days">Day per stage</label><input type="text" id="ep-days" class="text-input mono" placeholder="1, 5, 9" /></div>
+        <div class="form-row"><label class="form-label" for="ep-ranges">Client range per stage</label><input type="text" id="ep-ranges" class="text-input mono" placeholder="900,259200; 900,345600; 900,345600" /></div>
+        <p class="settings-hint">A stage pack shows once progress reaches its threshold or that many days have passed since the player joined. Empty fields are filled by the dry run.</p>
+      </div>
+
+      <div class="stacked-card">
+        <h2 class="card-title">Plan</h2>
+        <div class="preview-grid four">
+          <div class="preview-cell"><span class="preview-label">Slot</span><span id="ep-slot" class="preview-value">...</span></div>
+          <div class="preview-cell"><span class="preview-label">Source</span><span id="ep-src" class="preview-value">...</span></div>
+          <div class="preview-cell"><span class="preview-label">Gift IDs</span><span id="ep-gifts" class="preview-value">...</span></div>
+          <div class="preview-cell"><span class="preview-label">Previous event</span><span id="ep-prev" class="preview-value">...</span></div>
+        </div>
+        <pre class="xm-pre" id="ep-plan-detail"></pre>
+        <div class="board-divider"></div>
+        <div class="execution-footer" style="justify-content:space-between;">
+          <span>
+            <button id="ep-refresh-btn" class="secondary-btn">Refresh</button>
+            <button id="ep-letter-btn" class="secondary-btn xm-hidden">Switch slot</button>
+          </span>
+          <span>
+            <button id="ep-dry-btn" class="secondary-btn">Dry Run</button>
+            <button id="ep-apply-btn" class="primary-btn" disabled>Apply</button>
+          </span>
+        </div>
+        <p class="settings-hint">Apply unlocks after a clean dry run with the same inputs. It needs svn locks on store, condition and ui_dec, backs them up to %TEMP%\EventAutomator_backups first, and never commits — review with <code>svn diff</code>, run <code>coder_convert</code>, then commit.</p>
+      </div>
+
+      <div class="stacked-card xm-hidden" id="ep-result-card">
+        <h2 class="card-title">Result <span id="ep-result-mode" class="xm-mode"></span></h2>
+        <pre class="xm-pre" id="ep-result"></pre>
       </div>
     </section>
 

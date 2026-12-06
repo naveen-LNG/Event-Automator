@@ -732,6 +732,22 @@ ipcMain.handle('album:run', async (evt, { designPath, calcPath, weeks, eventStar
   return runPython('update_card_collection', args);
 });
 
+// Event Packs: info lists events + A/B/C/D slots; run without apply is the dry run.
+ipcMain.handle('eventpacks:info', async (evt, { designPath }) => {
+  return runPython('event_packs', ['info', designPath]);
+});
+
+ipcMain.handle('eventpacks:run', async (evt, { designPath, target, source, letter, progress, days, ranges, apply }) => {
+  const args = ['run', designPath, '--target', target];
+  if (source) args.push('--source', source);
+  if (letter) args.push('--letter', letter);
+  if (progress) args.push('--progress', progress);
+  if (days) args.push('--days', days);
+  if (ranges) args.push('--ranges', ranges);
+  if (apply) args.push('--apply');
+  return runPython('event_packs', args);
+});
+
 ipcMain.handle('decoshop:commit', async (evt, { designPath, payload }) => {
   const tmp = tempJsonFile('decoshop_payload');
   fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');

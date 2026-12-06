@@ -4761,25 +4761,37 @@ def update_asset_ref_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
         return False
 
 
-def find_generic_gift_style_row_indices(ws_s):
-    """
-    event_gift_style's 12-row content (stage 1/2/3 x with/without item, 2 rows
-    each) is identical across every event type — verified byte-for-byte against
-    real Merge, Sim, Blocks, Sort, and Dessert entries; only column 1 (the gift
-    ID) ever differs. Returns the row indices (ascending) of the most recent
-    complete 12-row block in the live sheet, to use as a backfill template —
-    no SVN needed, this template is always present in the live file already.
-    """
-    rows_with_id = []
-    for r in range(ws_s.max_row, 1, -1):
-        if ws_s.cell(r, 1).value is not None:
-            rows_with_id.append(r)
-        if len(rows_with_id) == 12:
-            break
-    if len(rows_with_id) < 12:
-        return None
-    rows_with_id.reverse()
-    return rows_with_id
+def run_event_packs(design_dir, src_evt, tgt_evt, log_dir, step_index):
+    """Event gift packs for tgt_evt via event_packs.py: recommend_gift block, its A/B/C/D condition
+    slot (letter auto-moved off the previous event's), store + ui_dec event_gift_style."""
+    import stat
+    import event_packs
+    for f in ("condition.xlsx", "ui_dec.xlsx"):        # store.xlsx is already backed up by this step
+        p = os.path.join(design_dir, f)
+        record_file_backup(log_dir, step_index, p)
+        os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+    m_src, m_tgt = event_packs.EVENT_RE.match(src_evt), event_packs.EVENT_RE.match(tgt_evt)
+    same_type = m_src and m_tgt and m_src.group(1) == m_tgt.group(1)
+    try:
+        res = event_packs.Run(design_dir, tgt_evt, source=None if same_type else src_evt, letter="auto",
+                              others_off=True, skip_condition_if_unknown=True).run(
+            apply=True, backup_dir=os.path.join(log_dir, "undo_backups~", f"event_packs_{step_index}"))
+    except Exception as e:
+        if str(e).startswith("not applied"):        # a blocker: nothing written, the tab resolves it
+            log(f"event packs: {e}. Fix it in the Event Packs tab.")
+            return True
+        log(f"event packs: Error — {e}. store_recharge/store_package are saved; finish the gifts in the Event Packs tab.")
+        traceback.print_exc()
+        return False
+    log(f"event packs: {res['mode']} from {res['source'] or tgt_evt}, slot {res['letter_from']}->{res['letter']}, "
+        f"gifts {res['gift_ids']}, progress {res['progress']}, days {res['days']} ({res['params_from'] or 'not known'})")
+    for f, lines in res["books"].items():
+        for line in lines:
+            log(f"event packs: {f} {line}")
+    for w in res["warnings"]:
+        log(f"event packs: WARNING — {w}")
+    log("event packs: check the thresholds in the Event Packs tab.")
+    return True
 
 
 def update_store_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
@@ -5023,294 +5035,9 @@ def update_store_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
             else:
                 log(f"store_package: No rows found matching recharge IDs for {src_evt}")
         
-        # =====================================================
-        # Part 3: recommend_gift — clone 18 rows with ID remapping
-        # =====================================================
-        ws_g = wb["recommend_gift"] if "recommend_gift" in wb.sheetnames else None
-        new_gift_ids = []
-        old_gift_ids = []
-        gift_id_map = {}  # old_id → new_id for internal remapping
-        
-        if ws_g:
-            # Columns by header (row 1, first line), never by position: workspaces differ
-            # (开关$LNHC2 sits at G in some, at the end or absent in others).
-            g_hdr = {}
-            for c in range(1, ws_g.max_column + 1):
-                h = str(ws_g.cell(1, c).value or "").split("\n")[0].strip()
-                if h and h not in g_hdr:
-                    g_hdr[h] = c
+        # Parts 3-4 (recommend_gift gift block, event_gift_style) moved to event_packs.py:
+        # it runs after this save, together with the condition slot and ui_dec styles.
 
-            def g_col(name):
-                c = g_hdr.get(name)
-                if c is None:
-                    log(f"recommend_gift: WARNING — no '{name}' column; skipping that column.")
-                return c
-
-            C_ID, C_ALIAS = 1, g_col("Alias")
-            C_DEP, C_SWITCH = g_col("依赖活动"), g_col("开关")
-            C_START, C_END = g_col("开始时间"), g_col("结束时间")
-            # Columns holding gift IDs that must follow the new numbering
-            id_ref_cols = {c for c in (g_col("合并购买关系"), g_col("互斥组"), g_col("属性继承"),
-                                       g_col("公式"), g_col("标签公式")) if c}
-            evt_alias_re = re.compile(r"^[A-Za-z]+\d{4}")
-            id_token_re = re.compile(r"(?<![\d.])\d{4,6}(?![\d.])")
-
-            def is_gift_row(r):
-                v = ws_g.cell(r, C_ID).value
-                return v is not None and not str(v).strip().startswith("//")
-
-            def rows_of(evt):
-                out = []
-                for r in range(2, ws_g.max_row + 1):
-                    text = " ".join(str(ws_g.cell(r, c).value or "") for c in (C_ALIAS, C_DEP) if c)
-                    if evt.lower() in text.lower() and is_gift_row(r):
-                        out.append(r)
-                return out
-
-            def remap_refs(val):
-                if val is None or not gift_id_map:
-                    return val
-                if isinstance(val, (int, float)):
-                    return int(gift_id_map.get(str(int(val)), val))
-                return id_token_re.sub(lambda m: gift_id_map.get(m.group(0), m.group(0)), str(val))
-
-            end_date = str(end_time).split(" ")[0] if end_time else ""
-
-            def new_start(old):
-                return start_time if (old is not None and start_time) else old
-
-            def new_end(old):
-                # Keeps the row's own time of day (23:44:59); trigger gifts stay blank
-                if old is None or not end_date:
-                    return old
-                s = str(old)
-                return f"{end_date} {s.split(' ')[-1]}" if " " in s else end_date
-
-            if (C_START or C_END) and not (start_time and end_time):
-                log("recommend_gift: WARNING — no start/end time entered; 开始时间/结束时间 keep the source event's dates.")
-
-            src_gift_rows = rows_of(src_evt)
-            old_gift_ids = [str(int(ws_g.cell(r, C_ID).value)) for r in src_gift_rows]
-
-            if src_gift_rows:
-                exists, row_idx = check_and_handle_existing(ws_g, "recommend_gift", tgt_evt)
-                if exists:
-                    # Reconstruct new_gift_ids from the target's own rows so Part 4
-                    # (event_gift_style) still checks them on a reopen / re-run.
-                    tgt_rows = rows_of(tgt_evt)
-                    new_gift_ids = [str(int(ws_g.cell(r, C_ID).value)) for r in tgt_rows]
-                    # Re-run with a corrected duration: dates follow the latest entry
-                    changed = 0
-                    for r in tgt_rows:
-                        for c, fn in ((C_START, new_start), (C_END, new_end)):
-                            if c:
-                                old = ws_g.cell(r, c).value
-                                new = fn(old)
-                                if new != old:
-                                    ws_g.cell(r, c).value = new
-                                    changed += 1
-                    if changed:
-                        log(f"recommend_gift: Updated {changed} 开始时间/结束时间 cell(s) on {tgt_evt}'s existing rows.")
-                        modified = True
-                    src_gift_rows = []  # Skip cloning
-                else:
-                    # Next ID = max of the event-gift ID band (below 18000), NOT of a row
-                    # range: 18xxx is the non-event block (周末礼包, 节日BP推荐, 全屏礼包...).
-                    # ponytail: fixed 18000 ceiling; revisit if event IDs ever reach 17xxx.
-                    EVENT_GIFT_ID_CEILING = 18000
-                    all_gift_ids = set()
-                    max_gift_id = 0
-                    for r in range(2, ws_g.max_row + 1):
-                        try:
-                            num = int(ws_g.cell(r, C_ID).value)  # type: ignore
-                        except (ValueError, TypeError):
-                            continue
-                        all_gift_ids.add(num)
-                        if num < EVENT_GIFT_ID_CEILING and num > max_gift_id:
-                            max_gift_id = num
-
-                    max_gift_id = branch_ids.bump(max_gift_id + 1, "store.xlsx", ws_g.title, C_ID, branch_ids.header_of(ws_g, C_ID),
-                                                  hi=EVENT_GIFT_ID_CEILING, what="recommend_gift event gift ID") - 1
-                    clash = [max_gift_id + 1 + i for i in range(len(old_gift_ids))
-                             if max_gift_id + 1 + i in all_gift_ids]
-                    if clash:
-                        raise RuntimeError(f"recommend_gift: new IDs {clash} already used elsewhere in the sheet")
-
-                    log(f"recommend_gift: Event-gift max ID (< {EVENT_GIFT_ID_CEILING}) = {max_gift_id}")
-
-                    for i, old_id in enumerate(old_gift_ids):
-                        new_id = str(max_gift_id + 1 + i)
-                        gift_id_map[old_id] = new_id
-                        new_gift_ids.append(new_id)
-
-                    log(f"recommend_gift: ID map ({len(gift_id_map)} entries): {list(gift_id_map.items())[:4]}...")
-
-                    # Append after the last gift row of the sheet
-                    insert_row = src_gift_rows[-1] + 1
-                    for r in range(ws_g.max_row, src_gift_rows[-1], -1):
-                        if is_gift_row(r) and C_ALIAS and ws_g.cell(r, C_ALIAS).value:
-                            insert_row = r + 1
-                            break
-
-                    for i, src_r in enumerate(src_gift_rows):
-                        for c in range(1, ws_g.max_column + 1):
-                            src_c = ws_g.cell(src_r, c)
-                            old_val = src_c.value  # type: ignore
-                            if c == C_ID:
-                                new_val = int(gift_id_map[str(int(old_val))])
-                            elif c in id_ref_cols:
-                                new_val = remap_refs(swap_name(old_val))
-                            elif c == C_START:
-                                new_val = new_start(old_val)
-                            elif c == C_END:
-                                new_val = new_end(old_val)
-                            else:
-                                new_val = swap_name(old_val)
-                            dst_c = ws_g.cell(insert_row + i, c)
-                            dst_c.value = new_val  # type: ignore
-                            copy_cell_format(src_c, dst_c)
-
-                    # A source ID left in an ID-reference column means it pointed outside its own block
-                    leftovers = sorted({tok for r in range(insert_row, insert_row + len(src_gift_rows))
-                                        for c in id_ref_cols
-                                        for tok in id_token_re.findall(str(ws_g.cell(r, c).value or ""))
-                                        if tok in gift_id_map})
-                    if leftovers:
-                        log(f"recommend_gift: WARNING — source IDs still referenced after remap: {leftovers}")
-
-                    log(f"recommend_gift: Cloned {len(src_gift_rows)} rows at R{insert_row}. IDs {new_gift_ids[0]}-{new_gift_ids[-1]}")
-                    modified = True
-            else:
-                log(f"recommend_gift: No rows found for {src_evt}")
-
-            # 开关: only event gift rows — target TRUE, every other event FALSE.
-            # Non-event rows (集卡, 全屏礼包, 周末礼包...) are never touched.
-            if C_SWITCH and C_ALIAS and rows_of(tgt_evt):
-                tgt_set = set(rows_of(tgt_evt))
-                on, off, still_live = 0, 0, set()
-                for r in range(2, ws_g.max_row + 1):
-                    alias = str(ws_g.cell(r, C_ALIAS).value or "")
-                    if not is_gift_row(r) or not evt_alias_re.match(alias):
-                        continue
-                    cur = str(ws_g.cell(r, C_SWITCH).value).strip().upper()
-                    want = "TRUE" if r in tgt_set else "FALSE"
-                    if cur != want:
-                        ws_g.cell(r, C_SWITCH).value = want
-                        if want == "TRUE":
-                            on += 1
-                        else:
-                            off += 1
-                            end_v = ws_g.cell(r, C_END).value if C_END else None
-                            if end_v and start_time and str(end_v) >= str(start_time):
-                                still_live.add(evt_alias_re.match(alias).group(0))
-                if on or off:
-                    log(f"recommend_gift: 开关 — {on} row(s) of {tgt_evt} set TRUE, {off} other event row(s) set FALSE.")
-                    modified = True
-                if still_live:
-                    log(f"recommend_gift: WARNING — switched off {sorted(still_live)} although their 结束时间 is on/after "
-                        f"{tgt_evt}'s start; check they are not still running.")
-        
-        # =====================================================
-        # Part 4: event_gift_style — clone 12 rows (first 12 gift IDs)
-        # =====================================================
-        ws_s = wb["event_gift_style"] if "event_gift_style" in wb.sheetnames else None
-
-        # Gated on new_gift_ids (always populated when recommend_gift has target rows,
-        # whether freshly cloned or reconstructed from an existing target) rather than
-        # gift_id_map (only populated on a fresh clone) — see the exists-branch fix
-        # above for why: this used to skip silently and permanently whenever
-        # recommend_gift already existed for the target.
-        #
-        # Wrapped in its own try/except: this part must never be able to abort the
-        # function before wb.save() runs — a failure here previously discarded
-        # Part 1-3's already-computed changes (e.g. recommend_gift's new rows),
-        # even though the log had already reported them as cloned.
-        try:
-            if ws_s and new_gift_ids:
-                main_new_ids = new_gift_ids[:12] if len(new_gift_ids) >= 12 else new_gift_ids
-
-                if gift_id_map:
-                    # Fresh clone: copy the source's own style rows, remapping IDs.
-                    main_old_ids = old_gift_ids[:12] if len(old_gift_ids) >= 12 else old_gift_ids
-                    src_style_rows = []
-                    for r in range(2, ws_s.max_row + 1):
-                        id_val = str(ws_s.cell(r, 1).value or "")  # type: ignore
-                        if id_val in main_old_ids:
-                            src_style_rows.append(r)
-
-                    if src_style_rows:
-                        exists, row_idx = check_and_handle_existing(ws_s, "event_gift_style", tgt_evt)
-                        if exists:
-                            src_style_rows = [] # Skip cloning
-                        else:
-                            insert_row = ws_s.max_row + 1
-                            for r in range(ws_s.max_row, 1, -1):
-                                if ws_s.cell(r, 1).value is not None:  # type: ignore
-                                    insert_row = r + 1
-                                    break
-
-                            for i, src_r in enumerate(src_style_rows):
-                                for c in range(1, ws_s.max_column + 1):
-                                    src_c = ws_s.cell(src_r, c)
-                                    old_val = src_c.value  # type: ignore
-                                    if c == 1:
-                                        old_id_str = str(old_val)
-                                        new_val = int(gift_id_map.get(old_id_str, old_val))
-                                    else:
-                                        new_val = old_val  # Style values don't contain event names
-                                    dst_c = ws_s.cell(insert_row + i, c)
-                                    dst_c.value = new_val  # type: ignore
-                                    copy_cell_format(src_c, dst_c)
-
-                            log(f"event_gift_style: Cloned {len(src_style_rows)} rows")
-                            modified = True
-                    else:
-                        log(f"event_gift_style: No style rows found for source gift IDs")
-                else:
-                    # recommend_gift already existed for the target (reopen / re-run) — no
-                    # source style rows to clone from. Just verify the target's own gift
-                    # IDs actually have style entries. Where they're missing, backfill using
-                    # the universal stage template (see find_generic_gift_style_row_indices) —
-                    # matched by POSITION (1st gift ID -> template row 0, etc.), not by any
-                    # per-event source, since the template content itself never varies by event.
-                    existing_style_ids = set()
-                    for r in range(2, ws_s.max_row + 1):
-                        id_val = ws_s.cell(r, 1).value  # type: ignore
-                        if id_val is not None:
-                            existing_style_ids.add(str(id_val))
-                    missing_positions = [i for i, gid in enumerate(main_new_ids) if gid not in existing_style_ids]
-
-                    if not missing_positions:
-                        log(f"event_gift_style: All of {tgt_evt}'s gift IDs already have style entries.")
-                    else:
-                        template_rows = find_generic_gift_style_row_indices(ws_s)
-                        if not template_rows:
-                            log(f"event_gift_style: WARNING — {tgt_evt}'s gift ID(s) "
-                                f"{[main_new_ids[i] for i in missing_positions]} have no style entry, and no complete "
-                                f"12-row template was found in the live sheet to backfill from. Needs manual entry.")
-                        else:
-                            insert_row = ws_s.max_row + 1
-                            filled_ids = []
-                            for i in missing_positions:
-                                if i >= len(template_rows):
-                                    continue  # only positions 0-11 have a defined stage template
-                                src_r = template_rows[i]
-                                for c in range(1, ws_s.max_column + 1):
-                                    src_c = ws_s.cell(src_r, c)
-                                    new_val = int(main_new_ids[i]) if c == 1 else src_c.value  # type: ignore
-                                    dst_c = ws_s.cell(insert_row, c)
-                                    dst_c.value = new_val  # type: ignore
-                                    copy_cell_format(src_c, dst_c)
-                                filled_ids.append(main_new_ids[i])
-                                insert_row += 1
-                            if filled_ids:
-                                log(f"event_gift_style: Backfilled {len(filled_ids)} row(s) for {tgt_evt} using the "
-                                    f"universal stage template (gift IDs {filled_ids}).")
-                                modified = True
-        except Exception as e:
-            log(f"event_gift_style: Error — {e}. Skipping this part; other sheets already updated are unaffected.")
-            traceback.print_exc()
-        
         # =====================================================
         # Part 5: featured combo-pack currency (fixed rows 19806-19808 in
         # store_package). Verified via SVN history that this slot has held
@@ -5378,7 +5105,7 @@ def update_store_excel(proj_root, src_evt, tgt_evt, log_dir, step_index):
         else:
             log(f"store.xlsx: No changes needed.")
 
-        return True
+        return run_event_packs(design_dir, src_evt, tgt_evt, log_dir, step_index)
         
     except Exception as e:
         log(f"Error updating store.xlsx: {e}")

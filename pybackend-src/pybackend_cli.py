@@ -172,6 +172,9 @@ def main():
     elif script == "update_card_collection":
         import update_card_collection
         update_card_collection.main()
+    elif script == "event_packs":
+        import event_packs
+        event_packs.main()
     else:
         print(f"Unknown script: {script}")
         sys.exit(1)

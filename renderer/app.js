@@ -14,6 +14,9 @@
   let cachedEndlessTreasure = null;
   let cachedChapter = null;
   let cachedAlbum = null;
+  let cachedEp = null;
+  let epDryKey = '';         // inputs of the last clean Event Packs dry run
+  let epLetter = '';         // slot letter override (Switch slot), '' = keep the gifts' own
   let albumDryKey = '';      // inputs of the last clean dry run; Apply needs the same
   let ideationThemes = null;
   let ideationDraftPaths = [];
@@ -162,6 +165,7 @@
     if (viewId === 'endless-treasure-view') loadEndlessTreasure();
     if (viewId === 'chapter-view') loadChapter();
     if (viewId === 'album-collection-view') loadAlbum();
+    if (viewId === 'event-packs-view') loadEventPacks();
     if (viewId === 'xlsx-merge-view') loadXlsxMergeDefaults();
     if (viewId === 'profile-view') refreshProfiles();
     if (viewId === 'sprint-view' && !sprintData) loadSprintBoard();
@@ -183,6 +187,7 @@
       $('#album-weeks').value = ''; $('#album-event-starts').value = '';
       await loadAlbum(true);
     }
+    else if (currentView === 'event-packs-view') await loadEventPacks(true);
     else if (currentView === 'xlsx-merge-view') await loadXlsxMergeDefaults(true);
   }
 
@@ -2007,6 +2012,154 @@
   }
   $('#album-dry-btn').addEventListener('click', () => runAlbum(false));
   $('#album-apply-btn').addEventListener('click', () => runAlbum(true));
+
+  // ---------------- Event Packs tab ----------------
+  // The slot letter comes from the gifts' own 开放条件; a dry run prefills progress / days / ranges.
+  function epInputs() {
+    const v = sel => $(sel).value.trim();
+    return { target: v('#ep-target'), source: v('#ep-source'), letter: epLetter,
+             progress: v('#ep-progress'), days: v('#ep-days'), ranges: v('#ep-ranges') };
+  }
+
+  function epKey(i) {
+    return JSON.stringify([cfg.activeBranch, cfg.activeWorkspace, i]);
+  }
+
+  function epReset() {
+    epDryKey = '';
+    $('#ep-apply-btn').disabled = true;
+  }
+
+  function epClearInputs() {
+    ['#ep-progress', '#ep-days', '#ep-ranges'].forEach(sel => { $(sel).value = ''; });
+    epLetter = '';
+    $('#ep-letter-btn').classList.add('xm-hidden');
+    epReset();
+  }
+
+  async function epDesignPath() {
+    const root = activeBranchRoot();
+    if (!root) { log('Cannot load Event Packs: branch path not set.', 'console-log-error'); return null; }
+    return window.api.resolveDesignPath(root, cfg.activeWorkspace);
+  }
+
+  function epSlotLines(d) {
+    return Object.entries(d.slots).map(([L, sl]) =>
+      `${L} (${sl.stages} packs) → ${sl.owner || sl.event_id}  ` +
+      (sl.params || []).map(p => p ? `${p[0]}/d${p[1]}` : '?').join('  '));
+  }
+
+  async function loadEventPacks(force) {
+    if (cachedEp && !force) return;
+    const designPath = await epDesignPath();
+    if (!designPath) return;
+    const keep = $('#ep-target').value;
+    log('Reading events and the A/B/C/D slots...');
+    const res = await window.api.eventPacksInfo({ designPath });
+    let d = null;
+    try { d = res.success ? JSON.parse(res.stdout) : null; } catch (e) { /* reported below */ }
+    if (!d || d.error) {
+      const msg = (d && d.error) || res.output;
+      log(`Event Packs: ${msg}`, 'console-log-error');
+      toast('Could not read events: ' + msg, 'error');
+      return;
+    }
+    cachedEp = d;
+    const day = t => (t || '').slice(0, 10);
+    $('#ep-target').innerHTML = d.events.map(e =>
+      `<option value="${e.name}">${e.name}  ${day(e.start)} → ${day(e.end)}  · ` +
+      (e.letter ? `${e.letter}, ${e.gift_ids[0]}…${e.gift_ids[1]}` : 'no packs yet') + '</option>').join('');
+    $('#ep-source').innerHTML = '<option value="">Latest event of the same game type</option>' +
+      d.events.filter(e => e.letter).map(e => `<option value="${e.name}">${e.name} (${e.letter}, ${e.stages} packs)</option>`).join('');
+    if (keep && d.events.some(e => e.name === keep)) $('#ep-target').value = keep;
+    $('#ep-plan-detail').textContent = 'Slots now:\n' + epSlotLines(d).map(l => '  ' + l).join('\n');
+    epClearInputs();
+    await runEventPacks(false);
+  }
+
+  function showEventPacks(r, mode) {
+    $('#ep-slot').textContent = r.letter_from === r.letter ? r.letter : `${r.letter_from} → ${r.letter}`;
+    $('#ep-src').textContent = r.source || `${r.target} (re-run)`;
+    $('#ep-gifts').textContent = r.gift_ids ? `${r.gift_ids[0]}…${r.gift_ids[1]}` : '...';
+    $('#ep-prev').textContent = r.previous_event || '—';
+    const lines = [
+      `${r.target}  id ${r.event_id}  ${String(r.start).slice(0, 10)} → ${String(r.end).slice(0, 10)}  (${r.duration_days} d, ${r.stages} packs)`,
+      `Slot ${r.letter} held ${r.slot_owner_before || 'nothing'} before. Thresholds from: ${r.params_from || 'not found — enter them'}`,
+      '',
+      ...(r.blockers || []).map(b => '⛔ ' + b.msg),
+      ...(r.warnings || []).map(w => '⚠ ' + w),
+    ];
+    for (const [book, ops] of Object.entries(r.books || {})) {
+      lines.push(book);
+      ops.forEach(o => lines.push('  ' + o));
+    }
+    if ((r.condition_changes || []).length) {
+      lines.push('', 'condition 条件参数:');
+      r.condition_changes.forEach(c => lines.push(`  ${c.id} ${c.row}: ${c.old} → ${c.new}`));
+    }
+    if (r.backup_dir) lines.push('', 'Backups: ' + r.backup_dir);
+    if (r.next) lines.push('', 'Next: ' + r.next.join('; '));
+    $('#ep-result-mode').textContent = mode;
+    $('#ep-result').textContent = lines.join('\n');
+    $('#ep-result-card').classList.remove('xm-hidden');
+  }
+
+  async function runEventPacks(apply) {
+    const i = epInputs();
+    if (!i.target) return;
+    if (apply && epKey(i) !== epDryKey) { toast('Inputs changed since the dry run — run it again first.', 'error'); return; }
+    if (apply && !confirm(`Write ${i.target}'s event packs into store, condition and ui_dec?\n\nThe workbooks are backed up first; nothing is committed.`)) return;
+    const designPath = await epDesignPath();
+    if (!designPath) return;
+    const btn = apply ? $('#ep-apply-btn') : $('#ep-dry-btn');
+    const label = btn.textContent;
+    btn.disabled = true; btn.textContent = apply ? 'Applying...' : 'Running...';
+    log(apply ? `Applying ${i.target} event packs...` : `Dry run: ${i.target} event packs (nothing is saved)...`);
+    const res = await window.api.eventPacksRun({ designPath, ...i, apply });
+    btn.textContent = label; btn.disabled = false;
+    let r = null;
+    try { r = JSON.parse(res.stdout); } catch (e) { /* reported below */ }
+    if (!r || r.error) {
+      const msg = (r && r.error) || res.output;
+      log(`Event Packs ${apply ? 'apply' : 'dry run'} failed: ${msg}`, 'console-log-error');
+      toast((apply ? 'Apply' : 'Dry run') + ' failed: ' + msg, 'error');
+      epReset();
+      return;
+    }
+    if (!$('#ep-progress').value && r.progress) $('#ep-progress').value = r.progress.join(', ');
+    if (!$('#ep-days').value && r.days) $('#ep-days').value = r.days.join(', ');
+    if (!$('#ep-ranges').value && r.ranges) $('#ep-ranges').value = r.ranges.join('; ');
+    showEventPacks(r, apply ? 'applied' : 'dry run');
+    const partner = ((r.blockers || []).find(b => b.partner) || {}).partner;
+    $('#ep-letter-btn').classList.toggle('xm-hidden', !partner);
+    if (partner) { $('#ep-letter-btn').textContent = `Switch slot to ${partner}`; $('#ep-letter-btn').dataset.letter = partner; }
+    if (apply) {
+      log(`${i.target} event packs written. Review svn diff, then run coder_convert.`, 'console-log-success');
+      toast('Event packs written. Review and convert before committing.', 'success');
+      epReset();
+      cachedEp = null;
+      await loadEventPacks(true);
+    } else if ((r.blockers || []).length) {
+      epReset();
+      log(`Event Packs: ${r.blockers.map(b => b.msg).join('; ')}`, 'console-log-error');
+    } else {
+      epDryKey = epKey(epInputs());
+      $('#ep-apply-btn').disabled = false;
+      log('Event Packs dry run clean — Apply is unlocked.', 'console-log-success');
+    }
+  }
+
+  $('#ep-target').addEventListener('change', () => { epClearInputs(); runEventPacks(false); });
+  $('#ep-source').addEventListener('change', () => { epClearInputs(); runEventPacks(false); });
+  ['#ep-progress', '#ep-days', '#ep-ranges'].forEach(sel => $(sel).addEventListener('input', epReset));
+  $('#ep-letter-btn').addEventListener('click', () => {
+    epLetter = $('#ep-letter-btn').dataset.letter || '';
+    epReset();
+    runEventPacks(false);
+  });
+  $('#ep-refresh-btn').addEventListener('click', () => { cachedEp = null; loadEventPacks(true); });
+  $('#ep-dry-btn').addEventListener('click', () => runEventPacks(false));
+  $('#ep-apply-btn').addEventListener('click', () => runEventPacks(true));
 
   // ---------------- Chapter Update tab ----------------
   // Chapter numbers are DETECTED, never typed: pve_chapter.xlsx's chapter sheet

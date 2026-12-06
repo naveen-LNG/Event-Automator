@@ -53,10 +53,10 @@ const EXPECTED_NAV = [
   'minigames-view', 'battlepass-view', 'holiday-bp-view', 'decoration-shop-view',
   'streak-challenge-view', 'weekly-gift-view', 'full-screen-gift-view',
   'trivia-challenge-view', 'endless-treasure-view', 'chapter-view', 'album-collection-view',
-  'xlsx-merge-view', 'profile-view', 'settings-view',
+  'event-packs-view', 'xlsx-merge-view', 'profile-view', 'settings-view',
 ];
 check(JSON.stringify(navOrder) === JSON.stringify(EXPECTED_NAV),
-  `sidebar lists all 18 destinations in order (Sprint -> Ideation -> Localization -> Main Events -> 11 regular -> Merge to Trunk -> Profile -> Settings)`,
+  `sidebar lists all 19 destinations in order (Sprint -> Ideation -> Localization -> Main Events -> 12 regular -> Merge to Trunk -> Profile -> Settings)`,
   'got: ' + JSON.stringify(navOrder));
 
 // every data-view must have a matching <section class="... view">
@@ -82,10 +82,10 @@ check(/class="[^"]*\bnav-group-header\b/.test(html),
   '.nav-group-header exists (app.js binds the collapse click to it)');
 // the 9 regular-update buttons must live INSIDE the group container
 const groupBlock = html.slice(html.indexOf('id="nav-group-regular-items"'));
-const groupEnd = groupBlock.indexOf('</div>', groupBlock.indexOf('data-view="album-collection-view"'));
+const groupEnd = groupBlock.indexOf('</div>', groupBlock.indexOf('data-view="event-packs-view"'));
 const inGroup = [...groupBlock.slice(0, groupEnd).matchAll(/data-view="([^"]+)"/g)].map(m => m[1]);
-check(inGroup.length === 11 && inGroup[0] === 'minigames-view' && inGroup[10] === 'album-collection-view',
-  'all 11 Regular Updates buttons nest inside the group container',
+check(inGroup.length === 12 && inGroup[0] === 'minigames-view' && inGroup[11] === 'event-packs-view',
+  'all 12 Regular Updates buttons nest inside the group container',
   'found ' + inGroup.length + ': ' + inGroup.join(', '));
 
 // ---- 5. classes app.js emits must have styling ------------------------------
@@ -179,6 +179,17 @@ check(/albumCalcPath:/.test(mainJs), 'main.js gives albumCalcPath a config defau
 // Apply must stay gated behind a dry run with the same inputs.
 check(/albumKey\(i\) !== albumDryKey/.test(js) && /id="album-apply-btn"[^>]*disabled/.test(html),
   'Album Apply starts disabled and needs a matching dry run');
+
+// ---- 6e. Event Packs is wired end to end ------------------------------------
+for (const [channel, bridge] of [['eventpacks:info', 'eventPacksInfo'], ['eventpacks:run', 'eventPacksRun']]) {
+  check(mainJs.includes(`ipcMain.handle('${channel}'`), `main.js handles '${channel}'`);
+  check(preloadJs.includes(`'${channel}'`) && preloadJs.includes(bridge + ':'),
+    `preload.js bridges '${channel}' as api.${bridge}`);
+  check(js.includes('window.api.' + bridge + '('), `app.js calls api.${bridge}()`);
+}
+check(cliPy.includes('"event_packs"'), "pybackend_cli.py dispatches 'event_packs'");
+check(/epKey\(i\) !== epDryKey/.test(js) && /id="ep-apply-btn"[^>]*disabled/.test(html),
+  'Event Packs Apply starts disabled and needs a matching dry run');
 
 // QA Validation is the sign-off gate: it must exist and must run last, after
 // every step whose output it audits.
