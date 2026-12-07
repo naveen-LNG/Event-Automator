@@ -129,6 +129,8 @@ def main():
     with open(payload_path, "r", encoding="utf-8-sig") as f:
         payload = json.load(f)
 
+    if payload.get("seed") is not None:
+        random.seed(payload["seed"])   # same seed = Preview and Apply draw the same bots
     robot_calc_path = payload["robot_calc_path"]
     frame_aliases = [a for a in payload.get("frame_aliases", []) if a]
     cardback_alias = payload.get("cardback_alias") or None

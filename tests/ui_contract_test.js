@@ -49,14 +49,15 @@ for (const containerId of ['ideation-results', 'artreq-results', 'loc-results'])
 // ---- 3. navigation contract ------------------------------------------------
 const navOrder = [...html.matchAll(/class="[^"]*menu-btn[^"]*"[^>]*data-view="([^"]+)"/g)].map(m => m[1]);
 const EXPECTED_NAV = [
-  'sprint-view', 'ideation-view', 'localization-view', 'main-events-view',
+  'sprint-view', 'ideation-view', 'main-events-view',
   'minigames-view', 'battlepass-view', 'holiday-bp-view', 'decoration-shop-view',
   'streak-challenge-view', 'weekly-gift-view', 'full-screen-gift-view',
-  'trivia-challenge-view', 'endless-treasure-view', 'chapter-view', 'album-collection-view',
-  'event-packs-view', 'xlsx-merge-view', 'profile-view', 'settings-view',
+  'trivia-challenge-view', 'endless-treasure-view', 'chapter-view',
+  'artreq-view', 'event-packs-view', 'album-collection-view', 'localization-view',
+  'check-view', 'convert-view', 'commit-view', 'xlsx-merge-view', 'profile-view', 'help-view', 'settings-view',
 ];
 check(JSON.stringify(navOrder) === JSON.stringify(EXPECTED_NAV),
-  `sidebar lists all 19 destinations in order (Sprint -> Ideation -> Localization -> Main Events -> 12 regular -> Merge to Trunk -> Profile -> Settings)`,
+  `sidebar lists all 24 destinations in workflow order (Plan -> Events -> 10 Cycles -> Content -> Release -> Profile -> Help -> Settings)`,
   'got: ' + JSON.stringify(navOrder));
 
 // every data-view must have a matching <section class="... view">
@@ -80,12 +81,12 @@ check(/id="nav-group-regular-items"/.test(html), '#nav-group-regular-items prese
 check(/id="nav-group-regular-count"/.test(html), '#nav-group-regular-count present');
 check(/class="[^"]*\bnav-group-header\b/.test(html),
   '.nav-group-header exists (app.js binds the collapse click to it)');
-// the 9 regular-update buttons must live INSIDE the group container
+// the 10 Cycles buttons must live INSIDE the group container
 const groupBlock = html.slice(html.indexOf('id="nav-group-regular-items"'));
-const groupEnd = groupBlock.indexOf('</div>', groupBlock.indexOf('data-view="event-packs-view"'));
+const groupEnd = groupBlock.indexOf('</div>', groupBlock.indexOf('data-view="chapter-view"'));
 const inGroup = [...groupBlock.slice(0, groupEnd).matchAll(/data-view="([^"]+)"/g)].map(m => m[1]);
-check(inGroup.length === 12 && inGroup[0] === 'minigames-view' && inGroup[11] === 'event-packs-view',
-  'all 12 Regular Updates buttons nest inside the group container',
+check(inGroup.length === 10 && inGroup[0] === 'minigames-view' && inGroup[9] === 'chapter-view',
+  'all 10 Cycles buttons nest inside the group container',
   'found ' + inGroup.length + ': ' + inGroup.join(', '));
 
 // ---- 5. classes app.js emits must have styling ------------------------------

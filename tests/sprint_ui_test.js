@@ -38,7 +38,7 @@ function mk(sel) {
     click(){ return this.fire('click'); }, setAttribute(k,v){this._attrs[k]=v;}, getAttribute(k){return this._attrs[k];},
     querySelector(){return null;}, querySelectorAll(){return [];},
     scrollTop: 0, scrollHeight: 0, children: { length: 0 }, firstChild: null,
-    appendChild(){}, remove(){}, focus(){}, closest(){return null;}, getContext:()=>({drawImage(){}}), toDataURL:()=>'data:,'
+    appendChild(){}, remove(){}, after(){}, before(){}, focus(){}, scrollIntoView(){}, closest(){return null;}, getContext:()=>({drawImage(){}}), toDataURL:()=>'data:,'
   };
   els.set(sel, el); return el;
 }
@@ -62,7 +62,8 @@ const document = {
     if (s === '.sp-go') return document.__spgo || [];
     return [];
   },
-  __spgo: [], createElement: () => mk('created'), addEventListener() {}
+  __spgo: [], createElement: () => mk('created'), addEventListener() {},
+  documentElement: mk('html'), body: mk('body')
 };
 
 const api = new Proxy({
@@ -88,7 +89,9 @@ const api = new Proxy({
   },
 }, { get: (t,k) => (k in t ? t[k] : async () => ({ success:true, stdout:'{}', data:{} })) });
 
-const sandbox = { document, window:{api}, console, setTimeout, clearTimeout, Date, JSON, Math, Number,
+const sandbox = { document, window:{api, addEventListener() {}}, matchMedia: () => ({ matches: false, addEventListener() {} }), console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
+  MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
+  localStorage: { getItem: () => null, setItem: () => {} }, Date, JSON, Math, Number,
   Array, Object, String, Boolean, isNaN, parseInt, parseFloat, FileReader:function(){}, Image:function(){} };
 sandbox.window.document = document;
 vm.createContext(sandbox);
@@ -123,8 +126,9 @@ vm.runInContext(fs.readFileSync(path.join(__dirname,'..','renderer','app.js'),'u
   assert(detail.includes('Five-Star Picnic'), 'primary event title missing from detail');
   assert(detail.includes('Dessert2608'), 'joined config alias not shown');
   assert(detail.includes('Alice Themed Event'), 'overlay campaign not surfaced');
-  assert(detail.includes('All configured'), `expected Aug Event 1 fully configured, got: ${detail.match(/sp-count-pill[^>]*>([^<]*)/)}`);
-  console.log('OK  detail shows event, joined config alias, overlay, and an all-clear pill');
+  // Live Misc data: the count changes with svn updates, so check the pill, not its value.
+  assert(/sp-count-pill[^>]*>(All configured|\d+ to configure)/.test(detail), `status pill missing, got: ${detail.match(/sp-count-pill[^>]*>([^<]*)/)}`);
+  console.log('OK  detail shows event, joined config alias, overlay, and a status pill');
 
   // 4a. "Chapter 82 + Star Chest" is now an actionable tab, not a read-only
   //     line: it renders as a Chapter Update card wired to the chapter view,

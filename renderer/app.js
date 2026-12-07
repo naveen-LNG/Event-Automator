@@ -57,29 +57,151 @@
     }
   }
 
+  // Each line remembers the view that wrote it, for the "This view" filter.
+  let logView = 'sprint-view', logOnlyView = false;
   function log(msg, cls) {
     const view = $('#console-scrollview');
     const line = document.createElement('div');
-    const ts = new Date().toLocaleTimeString();
+    const ts = new Date().toLocaleTimeString('sv-SE');
     line.textContent = `[${ts}] ${msg}`;
     line.className = cls || 'console-log-line';
+    line.dataset.view = logView;
+    line.hidden = logOnlyView && line.dataset.view !== logView;
     view.appendChild(line);
     while (view.children.length > 400) view.removeChild(view.firstChild);
     view.scrollTop = view.scrollHeight;
+    clearTimeout(log._gate); log._gate = setTimeout(() => { try { gateWriters(); } catch (e) { /* not built yet */ } }, 60);
   }
-  window.api.onLogLine((line) => log(line, 'console-log-line'));
-  window.api.onConvertLog((line) => log(line, 'console-log-line'));
+  function filterLog() { $$('#console-scrollview > div').forEach(l => { l.hidden = logOnlyView && l.dataset.view !== logView; }); }
+  $('#console-filter-btn').addEventListener('click', e => {
+    logOnlyView = !logOnlyView;
+    e.currentTarget.setAttribute('aria-pressed', String(logOnlyView));
+    filterLog();
+  });
+  $('#console-copy-btn').addEventListener('click', async () => {
+    const text = $$('#console-scrollview > div').filter(l => !l.hidden).map(l => l.textContent).join('\n');
+    try { await navigator.clipboard.writeText(text); }
+    catch (e) { toast(`Could not copy the log: ${e.message}`, 'error'); return; }
+    toast(`Copied ${text ? text.split('\n').length : 0} log line(s).`, 'success');
+  });
+  window.api.onLogLine((line) => log(line, 'console-log-line'));  window.api.onConvertLog((line) => log(line, 'console-log-line'));
 
   // ---------------- Toasts (replaces blocking alert()) ----------------
-  function toast(message, kind) {
+  const NO_COMMIT_VIEWS = new Set(['sprint-view', 'ideation-view', 'artreq-view', 'help-view', 'check-view', 'convert-view', 'commit-view',
+    'xlsx-merge-view', 'profile-view', 'settings-view', 'placeholder-view']);
+  let lastClickedBtn = null;
+  function toast(message, kind, action) {
     const stack = $('#toast-stack');
+    // A toast ends the job of the button that started it, not other jobs.
+    if (lastClickedBtn && lastClickedBtn.id !== 'convert-run-btn' && !isExecuting) lastClickedBtn.removeAttribute('aria-busy');
+    // Same message again: count it on the toast already shown.
+    const twin = [...stack.querySelectorAll('.toast')].find(t => t.dataset.msg === `${kind}|${message}`);
+    if (twin) {
+      const n = (+twin.dataset.count || 1) + 1; twin.dataset.count = n;
+      let badge = twin.querySelector('.toast-count');
+      if (!badge) { badge = Object.assign(document.createElement('span'), { className: 'toast-count' }); twin.querySelector('.toast-head, strong')?.after(badge); }
+      badge.textContent = ` ×${n}`;
+      if (twin._restart) twin._restart();
+      return;
+    }
     const el = document.createElement('div');
+    el.dataset.msg = `${kind}|${message}`;
     el.className = `toast ${kind || ''}`.trim();
-    const title = kind === 'error' ? 'Error' : kind === 'success' ? 'Success' : 'Notice';
-    el.innerHTML = `<strong>${title}</strong>${message}`;
+    el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    let text = String(message);
+    // Older messages point at the pipeline by its old name: offer the jump.
+    if (!action && /Main Events tab/.test(text)) action = { label: 'Open Event Pipeline', run: () => navigateTo('main-events-view') };
+    // After a write in a workbook tab, point at the commit checklist.
+    if (!action && kind === 'success' && !NO_COMMIT_VIEWS.has(currentView) && !/dry run|preview|copied/i.test(text))
+      action = { label: 'Review & commit', run: () => navigateTo('commit-view') };
+    text = text.replace(/the Main Events tab/g, 'the Event Pipeline').replace(/the Main Events console/g, 'the log');
+    const head = document.createElement('strong');
+    // Shape + word, never colour alone.
+    const ICON = { error: '<path d="M12 3 2 21h20L12 3z"/><path d="M12 10v5M12 18h.01"/>', success: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>' };
+    head.innerHTML = `<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[kind] || '<circle cx="12" cy="12" r="9"/><path d="M12 8h.01M12 11v5"/>'}</svg>`;
+    head.appendChild(document.createTextNode(kind === 'error' ? 'Error' : kind === 'success' ? 'Success' : 'Notice'));
+    el.appendChild(head);
+    text.split(/<br\s*\/?>/i).forEach((line, n) => {
+      if (n) el.appendChild(document.createElement('br'));
+      el.appendChild(document.createTextNode(line));
+    });
+    const close = () => { el.remove(); syncDismissAll(); };
+    if (action) {
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'toast-action', textContent: action.label });
+      b.addEventListener('click', () => { close(); action.run(); });
+      el.appendChild(b);
+    }
+    const x = Object.assign(document.createElement('button'), { type: 'button', className: 'toast-close', textContent: '×' });
+    x.setAttribute('aria-label', 'Dismiss');
+    x.addEventListener('click', close);
+    el.appendChild(x);
     stack.appendChild(el);
-    setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity 200ms'; setTimeout(() => el.remove(), 220); }, 4500);
+    syncDismissAll();
+    // Errors stay until dismissed; others pause while hovered or focused.
+    if (kind === 'error') return;
+    let left = action ? 10000 : 4500, t0, timer;
+    const fade = () => { el.style.opacity = '0'; el.style.transition = 'opacity 200ms'; setTimeout(close, 220); };
+    let held = false;
+    const go = () => { if (el.matches(':hover, :focus-within')) return; held = false; clearTimeout(timer); t0 = Date.now(); timer = setTimeout(fade, left); };
+    const hold = () => { if (held) return; held = true; clearTimeout(timer); left = Math.max(1500, left - (Date.now() - t0)); };
+    el.addEventListener('mouseenter', hold); el.addEventListener('focusin', hold);
+    el.addEventListener('mouseleave', go); el.addEventListener('focusout', go);
+    el._restart = () => { left = action ? 10000 : 4500; held = false; go(); };
+    go();
   }
+  // "Dismiss all" once three or more toasts stack up.
+  function syncDismissAll() {
+    const stack = $('#toast-stack');
+    let all = stack.querySelector('.toast-dismiss-all');
+    const n = stack.querySelectorAll('.toast').length;
+    if (n >= 3 && !all) {
+      all = Object.assign(document.createElement('button'), { type: 'button', className: 'toast-action toast-dismiss-all', textContent: 'Dismiss all' });
+      all.addEventListener('click', () => { stack.querySelectorAll('.toast').forEach(t => t.remove()); syncDismissAll(); });
+      stack.prepend(all);
+    } else if (n < 3 && all) all.remove();
+  }
+
+  // One styled confirm for every write; Cancel has focus by default.
+  function confirmDialog(body, okLabel, danger) {
+    const dlg = $('#confirm-dialog');
+    $('#confirm-body').textContent = body;
+    const ok = $('#confirm-ok');
+    ok.textContent = okLabel || 'OK';
+    ok.className = danger ? 'danger-btn' : 'primary-btn';
+    // Title states the action, e.g. "Undo all?".
+    $('#confirm-title').textContent = okLabel ? `${okLabel.charAt(0).toUpperCase()}${okLabel.slice(1)}?` : 'Continue?';
+    const opener = document.activeElement;
+    dlg.returnValue = '';
+    dlg.showModal();
+    return new Promise(res => dlg.addEventListener('close', () => {
+      const yes = dlg.returnValue === 'ok';
+      if (yes && opener) opener._clickedAt = Date.now();   // keeps the busy cue on the button that asked
+      res(yes);
+    }, { once: true }));
+  }
+
+  // Ambient motion only while a job runs (style.css: body.job-running).
+  let jobs = 0;
+  function jobRunning(d) { jobs = Math.max(0, jobs + d); document.body.classList.toggle('job-running', jobs > 0); }
+
+  // Busy cue: a button its own click handler disables shows a spinner until re-enabled.
+  // ponytail: heuristic (disabled within 1.5 s of its click); a toast also clears it.
+  const busyObs = new MutationObserver(ms => ms.forEach(({ target: b }) => {
+    if (b.disabled && Date.now() - (b._clickedAt || 0) < 1500) b.setAttribute('aria-busy', 'true');
+    else if (!b.disabled) b.removeAttribute('aria-busy');
+  }));
+  document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('button'); if (b) { b._clickedAt = Date.now(); if (!b.closest('.toast, dialog')) lastClickedBtn = b; } }, true);
+  $$('.primary-btn, .secondary-btn, .danger-btn').forEach(b => busyObs.observe(b, { attributes: true, attributeFilter: ['disabled'] }));
+  // Jobs started without a click still relabel their button ("Running…"): that is busy too.
+  const BUSY_LABEL = /\b\w+ing\b.*(\.\.\.|…)$/;
+  const labelObs = new MutationObserver(ms => ms.forEach(m => {
+    const b = m.target.nodeType === 3 ? m.target.parentElement : m.target;
+    const btn = b && b.closest && b.closest('button');
+    if (!btn) return;
+    if (BUSY_LABEL.test(btn.textContent.trim())) { btn.setAttribute('aria-busy', 'true'); btn.dataset.labelBusy = '1'; }
+    else if (btn.dataset.labelBusy) { delete btn.dataset.labelBusy; btn.removeAttribute('aria-busy'); }
+  }));
+  $$('.primary-btn, .secondary-btn, .danger-btn').forEach(b => labelObs.observe(b, { childList: true, characterData: true, subtree: true }));
 
   // ---------------- Update download bar (fed by main's auto-updater) ----------------
   window.api.onUpdateProgress((p) => {
@@ -98,7 +220,7 @@
     const pct = Math.floor(p.percent || 0);
     bar.querySelector('#update-bar-text').textContent = p.total
       ? `Downloading update v${p.version}: ${pct}% (${mb(p.transferred)} / ${mb(p.total)} MB, ${(p.speed / 1048576).toFixed(1)} MB/s)`
-      : `Downloading update v${p.version}: starting...`;
+      : `Downloading update v${p.version}: starting…`;
     bar.querySelector('#update-bar-fill').style.width = `${pct}%`;
   });
 
@@ -116,11 +238,43 @@
     $('#nav-group-regular-count').textContent =
       navGroupItems.querySelectorAll('.menu-btn').length;
 
+    // Open by default; the user's last choice wins.
+    const setCollapsed = (c) => { navGroup.classList.toggle('collapsed', c); navGroupHeader.setAttribute('aria-expanded', String(!c)); };
+    setCollapsed(localStorage.getItem('ea.cyclesCollapsed') === '1');
     navGroupHeader.addEventListener('click', () => {
-      const collapsed = navGroup.classList.toggle('collapsed');
-      navGroupHeader.setAttribute('aria-expanded', String(!collapsed));
+      const c = !navGroup.classList.contains('collapsed');
+      setCollapsed(c);
+      localStorage.setItem('ea.cyclesCollapsed', c ? '1' : '0');
+      fitRail();
     });
   }
+
+  // Cycles gets whatever height is left, so Content and Release always fit on screen.
+  function fitRail() {
+    const scroll = $('.rail-scroll');
+    if (!scroll || !navGroupItems) return;
+    navGroupItems.style.transition = 'none';   // measure the settled size
+    navGroupItems.style.maxHeight = navGroup.classList.contains('collapsed') ? '' : 'none';
+    const over = scroll.scrollHeight - scroll.clientHeight;
+    // Never two scrollbars: shrink Cycles only if the rest then fits.
+    const room = navGroupItems.scrollHeight - over;
+    if (over > 0 && room >= 120 && !navGroup.classList.contains('collapsed'))
+      navGroupItems.style.maxHeight = `${room}px`;
+    else navGroupItems.style.maxHeight = '';
+    void navGroupItems.offsetHeight; navGroupItems.style.transition = '';
+    markMoreBelow();
+    const act = $('.menu-btn.active-btn');
+    if (act) act.scrollIntoView({ block: 'nearest' });
+  }
+  window.addEventListener('resize', () => { clearTimeout(fitRail._t); fitRail._t = setTimeout(fitRail, 120); });
+  function markMoreBelow() {
+    navGroupItems.classList.toggle('more-below', navGroupItems.scrollTop + navGroupItems.clientHeight < navGroupItems.scrollHeight - 4);
+  }
+  if (navGroupItems) navGroupItems.addEventListener('scroll', markMoreBelow, { passive: true });
+  // Sticky Run All sits exactly on the log strip, whatever its height.
+  const consoleSec = $('.console-section');
+  if (consoleSec && window.ResizeObserver) new ResizeObserver(() =>
+    document.documentElement.style.setProperty('--strip-h', `${consoleSec.offsetHeight}px`)).observe(consoleSec);
 
   // switchView only swaps the panes; it deliberately clears every active-btn
   // and leaves re-marking to the click handler. Anything navigating
@@ -129,7 +283,42 @@
   function navigateTo(viewId) {
     switchView(viewId);
     const btn = document.querySelector(`.menu-btn[data-view="${viewId}"]`);
-    if (btn) btn.classList.add('active-btn');
+    if (btn) { btn.classList.add('active-btn'); btn.scrollIntoView({ block: 'nearest' }); }
+    clampHero($(`#${viewId}`));
+    checkPaths($(`#${viewId}`));
+    setTimeout(() => checkPaths($(`#${viewId}`)), 900);   // saved paths load async
+  }
+
+  // Path fields next to a Browse button get a found / missing dot.
+  async function checkPaths(view) {
+    if (!view) return;
+    for (const b of Array.from(view.querySelectorAll('button')).filter(x => /^Browse/.test(x.textContent.trim()))) {
+      const f = b.previousElementSibling;
+      if (!f || !f.matches('.text-input')) continue;
+      let dot = f.parentElement.querySelector('.path-dot');
+      if (!dot) {
+        dot = Object.assign(document.createElement('span'), { className: 'path-dot' }); f.before(dot);
+        f.addEventListener('change', () => checkPaths(view));
+      }
+      const v = f.value.replace(/\s+\(branch default\)$/, '').trim();
+      const ok = v ? await window.api.validatePath(v) : null;
+      dot.className = `path-dot ${ok === null ? '' : ok ? 'ok' : 'bad'}`;
+      dot.title = ok === null ? 'Not set' : ok ? 'Found on disk' : 'Not found on disk';
+      dot.setAttribute('role', 'img'); dot.setAttribute('aria-label', dot.title);
+    }
+  }
+
+  // Hero text longer than two lines folds behind "More".
+  function clampHero(view) {
+    const p = view && view.querySelector('.header-section .header-subtitle');
+    if (!p || p.dataset.clampDone) return;
+    p.classList.add('clamped');
+    if (p.scrollHeight <= p.clientHeight + 2) { p.classList.remove('clamped'); return; }
+    p.dataset.clampDone = '1';
+    p.title = p.textContent.trim();
+    const more = Object.assign(document.createElement('button'), { type: 'button', className: 'subtitle-more', textContent: 'More' });
+    more.addEventListener('click', () => { const open = p.classList.toggle('clamped'); more.textContent = open ? 'More' : 'Less'; });
+    p.after(more);
   }
 
   // Never let the active destination hide inside a collapsed group.
@@ -139,11 +328,14 @@
     if (inGroup && navGroup.classList.contains('collapsed')) {
       navGroup.classList.remove('collapsed');
       navGroupHeader.setAttribute('aria-expanded', 'true');
+      fitRail();
     }
   }
 
   function switchView(viewId, title) {
     currentView = viewId;
+    logView = viewId;
+    filterLog();
     revealGroupFor(viewId);
     $$('.view').forEach(v => v.style.display = 'none');
     $(`#${viewId}`).style.display = 'flex';
@@ -168,6 +360,11 @@
     if (viewId === 'album-collection-view') loadAlbum();
     if (viewId === 'event-packs-view') loadEventPacks();
     if (viewId === 'xlsx-merge-view') loadXlsxMergeDefaults();
+    if (viewId === 'commit-view') refreshWsStatus();
+    if (viewId === 'localization-view') { $$('.loc-row-input').forEach(locAutoGrow); renderLocContext(); }
+    if (viewId === 'artreq-view') { syncArtReqSource(); loadArtReqDocs(); }
+    if (viewId === 'help-view') renderHelp();
+    fitTitles($(`#${viewId}`));
     if (viewId === 'profile-view') refreshProfiles();
     if (viewId === 'sprint-view' && !sprintData) loadSprintBoard();
   }
@@ -200,6 +397,10 @@
       switchView(btn.dataset.view, btn.dataset.title);
       if (btn.dataset.view === 'localization-view') locOfferFinishedBatch();
       btn.classList.add('active-btn');
+      if (btn.scrollIntoView) btn.scrollIntoView({ block: 'nearest' });
+      clampHero($(`#${btn.dataset.view}`));
+      checkPaths($(`#${btn.dataset.view}`));
+      setTimeout(() => checkPaths($(`#${btn.dataset.view}`)), 900);
     });
   });
 
@@ -216,19 +417,20 @@
       pathEl.textContent = `(not set — default guess: ${defaults[cfg.activeBranch]})`;
       statusEl.textContent = 'Branch path not set';
       statusEl.classList.remove('ok');
+      statusEl.classList.add('bad');
       return false;
     }
     const design = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
-    pathEl.textContent = design;
+    // LRM marks keep the path's own order inside the rtl (end-visible) box.
+    // Short form (workspace end of the path); the full path is in the tooltip.
+    pathEl.textContent = '‎…\\' + design.split(/[\\/]/).filter(Boolean).slice(-3).join('\\') + '‎';
+    pathEl.title = design;
     const exists = await window.api.validatePath(design);
-    if (exists) {
-      statusEl.textContent = 'Ready';
-      statusEl.classList.add('ok');
-    } else {
-      statusEl.textContent = 'Path does not exist';
-      statusEl.classList.remove('ok');
-    }
-    $('#execute-btn').disabled = !exists;
+    statusEl.textContent = exists ? 'Ready' : 'Path does not exist';
+    statusEl.classList.toggle('ok', !!exists);
+    statusEl.classList.toggle('bad', !exists);
+    if (exists) gateRunAll(); else $('#execute-btn').disabled = true;
+    refreshWsStatus();
     return exists;
   }
 
@@ -260,6 +462,7 @@
     await window.api.saveConfig({ activeBranch: branch });
     // Invalidate sub-tool caches — different branch/workspace means different Excel files.
     cachedMinigames = cachedBP = cachedHBP = cachedEventTypes = cachedFSG = null;
+    restoreEventInputs();
     await refreshContext();
     await refreshSettingsResolvedPath();
     await refreshActiveViewData();
@@ -272,6 +475,8 @@
     await window.api.saveConfig({ activeWorkspace: ws });
     cachedMinigames = cachedBP = cachedHBP = cachedEventTypes = cachedFSG = null;
     buildChecklist();
+    refreshBackups();
+    restoreEventInputs();
     await refreshContext();
     await refreshSettingsResolvedPath();
     await refreshActiveViewData();
@@ -349,7 +554,16 @@
 
 
   // ---------------- Profile & avatars ----------------
-  const AVATAR_COLORS = ['#7c5cfc', '#34d399', '#fbbf24', '#fb7185', '#38bdf8', '#f472b6', '#2dd4bf', '#fb923c'];
+  // Initials ink: dark on light swatches, white on dark ones (WCAG luminance).
+  function inkFor(hex) {
+    const m = /^#?([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(String(hex || '').trim());
+    if (!m) return '';
+    const L = m.slice(1).map(h => { const c = parseInt(h, 16) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * L[0] + 0.7152 * L[1] + 0.0722 * L[2] > 0.179 ? 'var(--on-hue)' : 'var(--fg-strong)';
+  }
+  // Old violet failed 4.5:1 with either ink; saved profiles may still hold it.
+  const swatchOf = c => (/^#(7c5cfc|7050f0)$/i.test(c || '') ? '#a78bfa' : c);
+  const AVATAR_COLORS = ['#a78bfa', '#34d399', '#fbbf24', '#fb7185', '#38bdf8', '#f472b6', '#2dd4bf', '#fb923c'];
   let teamProfiles = {};       // author_id -> profile, from the shared folder
   let draftAvatarColor = '';
   let draftAvatarImage = '';
@@ -373,13 +587,13 @@
     const p = teamProfiles[authorId] || {};
     const name = p.display_name || displayName || authorId || '?';
     const img = p.avatar_image || (authorId === cfg.authorId ? draftAvatarImage : '');
-    const color = p.avatar_color || (authorId === cfg.authorId ? draftAvatarColor : '') || autoColor(authorId || name);
+    const color = swatchOf(p.avatar_color || (authorId === cfg.authorId ? draftAvatarColor : '') || autoColor(authorId || name));
     const px = size || 26;
     const style = `width:${px}px;height:${px}px;font-size:${Math.round(px * 0.4)}px;`;
     if (img) {
       return `<span class="avatar" style="${style}background-image:url('${escapeHtml(img)}');background-size:cover;background-position:center;" title="${escapeHtml(name)}"></span>`;
     }
-    return `<span class="avatar" style="${style}background:${escapeHtml(color)};" title="${escapeHtml(name)}">${escapeHtml(initialsOf(name))}</span>`;
+    return `<span class="avatar" style="${style}background:${escapeHtml(color)};color:${inkFor(color)};" title="${escapeHtml(name)}">${escapeHtml(initialsOf(name))}</span>`;
   }
 
   function renderProfileEditor() {
@@ -395,6 +609,7 @@
     } else {
       preview.style.backgroundImage = '';
       preview.style.background = color;
+      preview.style.color = inkFor(color);
       preview.textContent = initialsOf(name);
     }
     $('#sidebar-avatar').innerHTML = avatarHtml(cfg.authorId, cfg.authorName, 22);
@@ -477,7 +692,7 @@
     const name = $('#author-name-input').value.trim();
     if (!name) { toast('Enter a display name.', 'error'); return; }
     const btn = $('#profile-save-btn');
-    btn.disabled = true; btn.textContent = 'Saving...';
+    btn.disabled = true; btn.textContent = 'Saving…';
     const res = await window.api.profileSave({
       displayName: name,
       avatarColor: draftAvatarColor || autoColor(cfg.authorId),
@@ -555,7 +770,7 @@
   $('#comfy-test-btn').addEventListener('click', async () => {
     const resultEl = $('#comfy-test-result');
     const btn = $('#comfy-test-btn');
-    btn.disabled = true; btn.textContent = 'Testing...';
+    btn.disabled = true; btn.textContent = 'Testing…';
     resultEl.textContent = '';
     resultEl.classList.remove('ok', 'error');
 
@@ -586,7 +801,7 @@
     const model = $('#ollama-model-input').value.trim() || 'qwen3:32b';
     const resultEl = $('#ollama-test-result');
     const btn = $('#ollama-test-btn');
-    btn.disabled = true; btn.textContent = 'Testing...';
+    btn.disabled = true; btn.textContent = 'Testing…';
     resultEl.textContent = '';
     resultEl.classList.remove('ok', 'error');
 
@@ -607,7 +822,7 @@
   $('#refresh-cache-btn').addEventListener('click', async () => {
     const btn = $('#refresh-cache-btn');
     btn.disabled = true;
-    btn.textContent = 'Refreshing...';
+    btn.textContent = 'Refreshing…';
     log('Refreshing all source-event caches (convert_layout.lua, icon.xlsx/item.xlsx, localization.xlsx) from SVN...');
 
     if (!cachedEventTypes) await loadEventTypes(true);
@@ -623,7 +838,7 @@
     btn.textContent = 'Update All Caches from SVN';
 
     if (res.success) {
-      toast('Cache refresh complete — see the Main Events console for what changed.', 'success');
+      toast('Cache refresh complete — see the log for what changed.', 'success');
     } else {
       log(`Cache refresh failed: ${res.output}`, 'console-log-error');
       toast('Cache refresh failed — check console.', 'error');
@@ -672,7 +887,7 @@
 
   function populateEventTypeSelect() {
     const sel = $('#event-type-select');
-    const prev = sel.value;
+    const prev = sel.value || savedEvent()['event-type-select'];
     sel.innerHTML = '';
     (cachedEventTypes.types || []).forEach(t => {
       const opt = document.createElement('option');
@@ -704,6 +919,8 @@
     });
     // Latest event is the last one in chronological order — pick it by default.
     sel.selectedIndex = list.length - 1;
+    const want = savedEvent()['source-event-select'];
+    if (want && list.some(ev => ev.name === want)) sel.value = want;
   }
 
   $('#event-type-select').addEventListener('change', populateSourceEventOptions);
@@ -719,8 +936,17 @@
   // end date = start date + (duration - 1) days, at 23:59:59; near-end = same end date at 00:00:00;
   // close time = identical to end time. Checked against a 14-day case (Blocks2601: 2026-01-08 -> 2026-01-21)
   // and a 21-day case (Merge2512: 2025-12-18 -> 2026-01-07); both matched.
+  // One date format app-wide: yyyy-mm-dd, and a real calendar day.
+  // Clock time as hh:mm:ss whatever the OS locale (dates: fmtWhen).
+  const fmtTime = (t) => new Date(t || Date.now()).toLocaleTimeString('sv-SE');
+  function isIsoDate(s) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || '').trim());
+    if (!m) return false;
+    const t = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    return t.getUTCMonth() === +m[2] - 1 && t.getUTCDate() === +m[3];
+  }
   function computeEventTimes(startDateStr, durationDays) {
-    if (!startDateStr || !durationDays || durationDays < 1) return null;
+    if (!isIsoDate(startDateStr) || !durationDays || durationDays < 1) return null;
     const [y, m, d] = startDateStr.split('-').map(Number);
     const startMs = Date.UTC(y, m - 1, d);
     const endMs = startMs + (durationDays - 1) * 86400000;
@@ -739,13 +965,16 @@
     const times = computeEventTimes(startDateStr, duration);
     if (!times) {
       ['#preview-start-time', '#preview-end-time', '#preview-near-end-time', '#preview-close-time']
-        .forEach(sel => $(sel).textContent = '...');
+        .forEach(sel => $(sel).textContent = '—');
+      $('#start-local-hint').textContent = '';
       return;
     }
     $('#preview-start-time').textContent = times.startTime;
     $('#preview-end-time').textContent = times.endTime;
     $('#preview-near-end-time').textContent = times.nearEndTime;
     $('#preview-close-time').textContent = times.closeTime;
+    const [y, m, d] = startDateStr.split('-').map(Number);
+    $('#start-local-hint').textContent = `= ${new Date(Date.UTC(y, m - 1, d)).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' })} your time`;
   }
   $('#start-date-input').addEventListener('input', updateTimesPreview);
   $('#duration-days-input').addEventListener('input', updateTimesPreview);
@@ -789,8 +1018,13 @@
     container.innerHTML = '';
     const visible = visibleStepIndices();
 
+    let phase = '';
     visible.forEach((trueIdx, pos) => {
-      const displayLabel = pipelineSteps[trueIdx].replace(/^\d+\.\s*/, `${pos + 1}. `);
+      if (stepPhase(trueIdx) !== phase) {
+        phase = stepPhase(trueIdx);
+        container.appendChild(Object.assign(document.createElement('div'), { className: 'checklist-phase', textContent: phase }));
+      }
+      const { title, sub } = stepTitle(trueIdx);
 
       const item = document.createElement('div');
       item.className = 'checklist-item';
@@ -801,7 +1035,8 @@
 
       const text = document.createElement('div');
       text.className = 'checklist-item-text';
-      text.textContent = displayLabel;
+      text.textContent = `${pos + 1}. ${title}`;
+      if (sub) text.appendChild(Object.assign(document.createElement('span'), { className: 'step-sub', textContent: sub }));
 
       const runBtn = document.createElement('button');
       runBtn.className = 'checklist-item-btn';
@@ -811,7 +1046,11 @@
       const undoBtn = document.createElement('button');
       undoBtn.className = 'checklist-item-undo-btn';
       undoBtn.textContent = 'Undo';
-      undoBtn.addEventListener('click', () => runSingleStep(trueIdx, true));
+      undoBtn.addEventListener('click', async () => {
+        if (!await confirmDialog(`Undo step ${pos + 1} (${title})?\n\nIt restores the backup taken when the step last ran in this branch.\n${undoEventNote([trueIdx])}`, 'Undo step', true)) return;
+        await runSingleStep(trueIdx, true);
+        refreshBackups();
+      });
 
       item.appendChild(icon);
       item.appendChild(text);
@@ -829,12 +1068,99 @@
     }
   }
 
+  // Steps with an Undo backup (per branch, from main's undo log).
+  let backups = {};
+  // Undo log is per branch: note which event the last run was for.
+  const undoEventKey = () => `undoEvents|${activeBranchRoot()}`;
+  function undoEvents() { try { return JSON.parse(localStorage.getItem(undoEventKey()) || '{}'); } catch (e) { return {}; } }
+  function setUndoEvent(idx, ev) {
+    const m = undoEvents();
+    // Step 2 (ProtoToLua) restores from step 1's .proto.bak.
+    [idx, ...(idx === 0 ? [1] : [])].forEach(i => { if (ev) m[i] = ev; else delete m[i]; });
+    localStorage.setItem(undoEventKey(), JSON.stringify(m));
+  }
+  // Which event each backup belongs to, grouped; a plain line when all are the current event.
+  function undoEventNote(steps) {
+    const m = undoEvents(), cur = $('#target-event-input').value.trim();
+    const by = {};
+    (steps || []).forEach(i => { const e = m[i] || 'event not recorded'; (by[e] = by[e] || []).push(displayNumberFor(i)); });
+    const evs = Object.keys(by);
+    if (!evs.length) return '';
+    if (evs.length === 1 && evs[0] === cur) return `Backups are from ${cur}.`;
+    return `Warning: not every backup is from ${cur || 'the current event'}. Undo restores these:` + '\n' +
+      evs.map(e => `• ${e}: step ${by[e].join(', ')}`).join('\n');
+  }
+  async function refreshBackups() {
+    const root = activeBranchRoot();
+    const r = root && window.api.pipelineBackups ? await window.api.pipelineBackups({ branchRoot: root }) : null;
+    backups = {};
+    if (r && r.success) Object.entries(r.steps || {}).forEach(([k, v]) => { if (v && v.exists !== false) backups[k] = v; });
+    $$('.checklist-item').forEach(item => {
+      const u = item.querySelector('.checklist-item-undo-btn');
+      const has = !!backups[item.dataset.idx];
+      u.disabled = !has;
+      u.title = has ? `Restore the ${undoEvents()[item.dataset.idx] || 'last run'} backup from ${backups[item.dataset.idx].mtime ? fmtWhen(backups[item.dataset.idx].mtime) : 'the last run'}` : 'Nothing to undo: no backup for this step';
+    });
+    $('#undo-all-btn').disabled = isExecuting || !visibleStepIndices().some(i => backups[i]);
+  }
+
   function setStepStatus(idx, status) {
     stepStatus[idx] = status;
     const item = $(`.checklist-item[data-idx="${idx}"]`);
     if (!item) return;
     const icon = item.querySelector('.status-icon');
     icon.className = `status-icon status-${status}`;
+    item.querySelector('.checklist-item-btn').textContent = status === 'error' ? 'Retry' : 'Run';
+  }
+
+  // Display grouping only: indices are the backend's step ids.
+  function stepPhase(i) {
+    if (i <= 3) return 'Code & save data';
+    if (i <= 19) return 'Config workbooks';
+    if (i === 20) return 'Convert';
+    if (i <= 24) return 'Registration & code copy';
+    return 'Launch extras';
+  }
+
+  // Plain title + the files it touches, by backend step index.
+  const STEP_TITLES = [
+    ['Add the event save data', 'storagedata.proto'],
+    ['Rebuild save-data code', 'ProtoToLua'],
+    ['Add the event save file', 'local service'],
+    ['Register the save service', 'LocalServiceMgr.lua'],
+    ['Copy WorkSpcae3 setup to this workspace', 'workspace clone'],
+    ['Copy the event workbooks', 'event Excel tables'],
+    ['Copy the convert script', 'app_client'],
+    ['Add the event to convert', 'convert_layout.lua · convert.json'],
+    ['BI tracking', 'bi.xlsx'],
+    ['Event registration', 'events.xlsx'],
+    ['Event shop', 'event_shop.xlsx'],
+    ['Items', 'item.xlsx'],
+    ['Icons', 'icon.xlsx'],
+    ['Texts and stage rewards', 'localization · answer_challenge'],
+    ['Asset references', 'asset_ref.xlsx'],
+    ['Store', 'store.xlsx'],
+    ['Cards', 'card.xlsx'],
+    ['Packs', 'pack.xlsx'],
+    ['Guides', 'guide.xlsx'],
+    ['Deep link', 'sys.xlsx'],
+    ['Convert the workbooks', 'coder_convert (with svn update)'],
+    ['Register the event in game code', 'EventConfig · BIDef · UIManager · PanelConfig · GuideRefuiMgr'],
+    ['Copy the event code', 'Core<Event> · UI<Event>Panel'],
+    ['Copy the event resources', 'ResourcesAb/Events/<Event>'],
+    ['Copy event-ID images', 'TabEventBtn · CommonEventImg · PropIcon · EventAchieve'],
+    ['Launch push notification', 'notification.xlsx'],
+    ['Player survey', 'social.xlsx'],
+    ['Stage rewards point at the packs', 'events.xlsx event_stage_reward'],
+  ];
+  function stepTitle(i) {
+    if (STEP_TITLES[i] && pipelineSteps.length === STEP_TITLES.length) return { title: STEP_TITLES[i][0], sub: STEP_TITLES[i][1] };
+    const label = pipelineSteps[i].replace(/^\d+\.\s*/, '');
+    let m = /^Update (\S+\.xlsx) \((.+)\)$/.exec(label);
+    if (m) return { title: m[2].charAt(0).toUpperCase() + m[2].slice(1), sub: m[1] };
+    m = /^(.+?) \(([^()]+)\)$/.exec(label);
+    if (m) return { title: m[1], sub: m[2] };
+    return { title: label, sub: '' };
   }
 
   function gatherEventNames() {
@@ -843,18 +1169,50 @@
     return { src, tgt };
   }
 
-  async function runSingleStep(idx, isRevert) {
+  // Inputs a pipeline run needs, as [label, field id]; Event ID only for Run All.
+  function pipelineMissing(forRunAll) {
     const { src, tgt } = gatherEventNames();
-    if (!src) { log('Error: No Source Event selected — pick an Event Type with at least one previous event.', 'console-log-error'); return false; }
-    if (!tgt) { log('Error: Target Event Name cannot be empty.', 'console-log-error'); return false; }
+    return [
+      !src && ['Source event', 'source-event-select'],
+      !tgt && ['Target event name', 'target-event-input'],
+      forRunAll && !$('#event-id-input').value.trim() && ['Event ID', 'event-id-input'],
+      !isIsoDate($('#start-date-input').value) && ['Start date (yyyy-mm-dd)', 'start-date-input'],
+      !(parseInt($('#duration-days-input').value, 10) > 0) && ['Duration (days)', 'duration-days-input'],
+    ].filter(Boolean);
+  }
+  function gateRunAll() {
+    const miss = pipelineMissing(true);
+    const btn = $('#execute-btn');
+    if (!isExecuting) btn.disabled = miss.length > 0;
+    $('#pipeline-missing').hidden = !miss.length;
+    $('#pipeline-missing-text').textContent = miss.length ? `Fill in ${miss.map(m => m[0]).join(', ')} to run all steps.` : '';
+    markFieldErrors('#main-events-view', miss.map(m => m[1]));
+  }
+  // Inline error state on the given fields of one view.
+  function markFieldErrors(scope, ids) {
+    $$(`${scope} [aria-invalid="true"]`).forEach(f => { if (!ids.includes(f.id)) f.removeAttribute('aria-invalid'); });
+    ids.forEach(id => { const f = $('#' + id); if (f && f.dataset.touched) f.setAttribute('aria-invalid', 'true'); });
+  }
+  // Step failures land in the log: open it and say so.
+  function stepFailed(msg) {
+    $('.console-section').classList.add('console-pinned');
+    $('#console-toggle').setAttribute('aria-expanded', 'true');
+    toast(msg, 'error');
+  }
 
-    const startDateStr = $('#start-date-input').value;
-    const duration = parseInt($('#duration-days-input').value, 10);
-    const times = computeEventTimes(startDateStr, duration);
-    if (!times) { log('Error: Start Date and Duration (days) are required.', 'console-log-error'); return false; }
+  async function runSingleStep(idx, isRevert) {
+    const miss = pipelineMissing(false);
+    if (miss.length) {
+      log(`Error: missing ${miss.map(m => m[0]).join(', ')}.`, 'console-log-error');
+      if (!isExecuting) { toast(`Fill in ${miss.map(m => m[0]).join(', ')} first.`, 'error'); $('#' + miss[0][1]).focus(); }
+      return false;
+    }
+    const { src, tgt } = gatherEventNames();
+    const times = computeEventTimes($('#start-date-input').value, parseInt($('#duration-days-input').value, 10));
+    if (!times) { toast('Start date is not a valid date.', 'error'); return false; }
 
     const ready = await refreshContext();
-    if (!ready) { log('Error: Active branch/workspace design path does not exist. Check Settings.', 'console-log-error'); return false; }
+    if (!ready) { log('Error: Active branch/workspace design path does not exist. Check Settings.', 'console-log-error'); toast('The branch/workspace folder does not exist. Check Settings.', 'error', { label: 'Open Settings', run: () => navigateTo('settings-view') }); return false; }
 
     const displayNum = displayNumberFor(idx);
     log(`${isRevert ? 'Reverting' : 'Executing'} Step ${displayNum}: ${pipelineSteps[idx].replace(/^\d+\.\s*/, '')}...`);
@@ -885,18 +1243,27 @@
 
     if (result.success) {
       setStepStatus(idx, isRevert ? 'pending' : 'success');
+      setUndoEvent(idx, isRevert ? '' : tgt);
+      if (!isExecuting) refreshBackups();
       log(`Step ${displayNum} ${isRevert ? 'Reverted' : 'Succeeded'}.`, 'console-log-success');
       return true;
     } else {
       setStepStatus(idx, 'error');
       log(`Step ${displayNum} Failed!`, 'console-log-error');
+      stepFailed(`Step ${displayNum} (${stepTitle(idx).title}) ${isRevert ? 'could not be undone' : 'failed'}. The log is open below.`);
       return false;
     }
   }
 
   $('#execute-btn').addEventListener('click', async () => {
     if (isExecuting) return;
+    if (pipelineMissing(true).length) { gateRunAll(); return; }
+    const tgt = $('#target-event-input').value.trim();
+    const w = await refreshWsStatus();
+    const openLine = w && w.open.length ? `\n\nOpen in Excel: ${w.open.join(', ')}. Save and close them first, or a step may fail or miss their unsaved edits.` : '';
+    if (!await confirmDialog(`Run all ${visibleStepIndices().length} steps for ${tgt} in ${cfg.activeWorkspace}?\n\nSteps stop at the first failure. Each step can be undone with its Undo button.${openLine}`, openLine ? 'Run all anyway' : 'Run all', !!openLine)) return;
     isExecuting = true;
+    jobRunning(+1);
     $('#execute-btn').disabled = true;
     $('#undo-all-btn').disabled = true;
     log('Execution started...');
@@ -905,9 +1272,11 @@
       if (!ok) { log('Pipeline aborted due to step failure.', 'console-log-error'); break; }
     }
     isExecuting = false;
-    $('#execute-btn').disabled = false;
+    jobRunning(-1);
     $('#undo-all-btn').disabled = false;
+    gateRunAll();
     log('Execution process finished.');
+    refreshWsStatus();
   });
 
   $('#lint-run-btn').addEventListener('click', async () => {
@@ -917,12 +1286,14 @@
     const btn = $('#lint-run-btn');
     const box = $('#lint-results');
     btn.disabled = true;
+    jobRunning(+1);
     box.innerHTML = '<p class="header-subtitle small">Checking…</p>';
     const res = await window.api.lintRun({
       branchRoot: root, workspace: cfg.activeWorkspace,
       scope: $('#lint-scope-select').value, event: tgt, src
     });
     btn.disabled = false;
+    jobRunning(-1);
     if (!res.success) {
       box.innerHTML = `<p class="console-log-error">${escapeHtml(res.output)}</p>`;
       log(`Lint failed: ${res.output}`, 'console-log-error');
@@ -931,7 +1302,7 @@
     const s = res.summary;
     const head = `<p class="header-subtitle small"><b>${s.errors} error(s), ${s.warnings} warning(s)</b> in ${s.seconds} s · ` +
       `scope ${escapeHtml(s.scope)}: ${escapeHtml(s.workbooks.join(', '))}</p>`;
-    if (!res.findings.length) { box.innerHTML = head + '<p>Nothing to fix.</p>'; return; }
+    if (!res.findings.length) { box.innerHTML = head + mascot('all-clean', 'Nothing to fix.'); return; }
     const rows = res.findings.map(f =>
       `<tr class="lint-${f.level}"><td>${f.level}</td><td>${escapeHtml(f.check)}</td>` +
       `<td class="mono">${escapeHtml(f.xlsx)}${f.sheet ? '!' + escapeHtml(f.sheet) : ''}${f.row ? ' r' + f.row : ''}</td>` +
@@ -970,14 +1341,20 @@
     log(`Clone audit: ${res.findings} flag(s) in ${res.steps.length} step(s).`, res.findings ? 'console-log-error' : undefined);
   });
 
+  // Small state art beside a one-line message (art/*.webp, 240 px).
+  function mascot(name, text) {
+    return `<div class="mascot-row"><img class="mascot" src="art/${name}.webp" alt="" width="104" height="104">` +
+      (text ? `<p>${escapeHtml(text)}</p>` : '') + '</div>';
+  }
+
   function renderConvert(res) {
     const box = $('#convert-results');
     const r = res.result;
     if (!r) { box.innerHTML = `<p class="console-log-error">${escapeHtml(res.output || 'Convert failed to start.')}</p>`; return; }
-    let head = r.ok
+    let head = mascot(r.ok ? 'mascot-ok' : 'mascot-error', '') + (r.ok
       ? `<p class="header-subtitle small"><b>Convert OK</b> in ${r.seconds} s` +
         (r.copied ? ` · ${r.target_files_after} files copied to Config` : ' · copy skipped') + '</p>'
-      : `<p class="console-log-error"><b>Failed at ${escapeHtml(r.failed_step)}</b> · Config ${r.copied ? 'was' : 'was NOT'} touched</p>`;
+      : `<p class="console-log-error"><b>Failed at ${escapeHtml(r.failed_step)}</b> · Config ${r.copied ? 'was' : 'was NOT'} touched</p>`);
     if (r.open_workbooks && r.open_workbooks.length)
       head += `<p class="header-subtitle small">Open in Excel (unsaved edits not converted): ${escapeHtml(r.open_workbooks.join(', '))}</p>`;
     const items = (r.errors || []).map(e => ({ kind: e.kind, where: e.where || '', key: e.key || '', detail: e.hint || e.raw || '' }))
@@ -994,34 +1371,515 @@
     const root = activeBranchRoot();
     if (!root) { toast('Set the branch path in Settings first.', 'error'); return; }
     if (isExecuting) { toast('The pipeline is running; its step 21 converts already.', 'error'); return; }
+    if (!await preflightOpenWorkbooks()) return;
     const btn = $('#convert-run-btn');
     btn.disabled = true;
-    $('#convert-results').innerHTML = '<p class="header-subtitle small">Converting… (live output in the console below)</p>';
+    btn.setAttribute('aria-busy', 'true');
+    jobRunning(+1);
+    const con = $('.console-section');
+    con.classList.add('console-live');
+    // Elapsed time + the last "step n/N" the log printed.
+    const t0 = Date.now(), el = $('#convert-elapsed');
+    let lastStep = '';
+    const stepTap = new MutationObserver(() => {
+      const m = /step\s+(\d+)\s*\/\s*(\d+)/i.exec(($('#console-scrollview').lastChild || {}).textContent || '');
+      if (m) lastStep = ` · step ${m[1]}/${m[2]}`;
+    });
+    stepTap.observe($('#console-scrollview'), { childList: true });
+    const tick = () => { const s = Math.round((Date.now() - t0) / 1000); el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} elapsed (usually ~2:30)${lastStep}`; if (s % 15 === 0) $('#convert-elapsed-sr').textContent = el.textContent; };
+    tick();
+    const timer = setInterval(tick, 1000);
+    $('#convert-results').innerHTML = '<p class="header-subtitle small"><span class="shuffle" aria-hidden="true"><i></i><i></i><i></i></span>Converting… (live output in the log below)</p>';
     log(`Convert started on ${cfg.activeWorkspace}...`);
     const res = await window.api.convertRun({ branchRoot: root, workspace: cfg.activeWorkspace, svnUp: $('#convert-svnup').checked });
+    clearInterval(timer); stepTap.disconnect();
+    el.textContent = `Took ${Math.round((Date.now() - t0) / 1000)} s.`;
+    $('#convert-elapsed-sr').textContent = `Convert finished. ${el.textContent}`;
+    con.classList.remove('console-live');
+    jobRunning(-1);
+    btn.removeAttribute('aria-busy');
     btn.disabled = false;
     renderConvert(res);
     log(res.success ? 'Convert OK.' : 'Convert failed.', res.success ? 'console-log-success' : 'console-log-error');
+    lastConvert = `${res.success ? 'OK' : 'failed'} ${fmtTime()}`;
+    refreshWsStatus();
   });
 
+  // Built on hover: the event fields load after the backups.
+  ['mouseenter', 'focus'].forEach(t => $('#undo-all-btn').addEventListener(t, e => { e.currentTarget.title = undoEventNote(visibleStepIndices().filter(i => backups[i])) || 'Nothing to undo'; }));
   $('#undo-all-btn').addEventListener('click', async () => {
     if (isExecuting) return;
+    await refreshBackups();
+    const steps = visibleStepIndices().filter(i => backups[i]);
+    if (!steps.length) { toast('No step has a backup to undo in this branch.', 'info'); return; }
+    const names = steps.slice().reverse().map(i => `${displayNumberFor(i)}. ${stepTitle(i).title}`);
+    if (!await confirmDialog(`Undo ${steps.length} step(s) in ${cfg.activeBranch}, newest first?\n\n${names.slice(0, 12).join('\n')}${names.length > 12 ? `\n…and ${names.length - 12} more` : ''}\n\nOnly steps with a backup from their last run are undone.\n${undoEventNote(steps)}`, `Undo ${steps.length} step(s)`, true)) return;
     isExecuting = true;
+    jobRunning(+1);
     $('#execute-btn').disabled = true;
     $('#undo-all-btn').disabled = true;
-    log('Revert pipeline started...');
-    const steps = visibleStepIndices();
+    log('Revert pipeline started…');
     for (let i = steps.length - 1; i >= 0; i--) {
       await runSingleStep(steps[i], true);
     }
     isExecuting = false;
-    $('#execute-btn').disabled = false;
-    $('#undo-all-btn').disabled = false;
+    jobRunning(-1);
+    gateRunAll();
+    refreshBackups();
     log('Revert process finished.');
+  });
+
+  // ---------------- Active event (saved per branch + workspace) ----------------
+  const EVENT_FIELDS = ['event-type-select', 'source-event-select', 'target-event-input', 'event-id-input', 'start-date-input', 'duration-days-input'];
+  const ctxKey = () => `${cfg.activeBranch}|${cfg.activeWorkspace}`;
+  const savedEvent = () => (cfg.activeEvents || {})[ctxKey()] || {};
+
+  function saveActiveEvent() {
+    const all = Object.assign({}, cfg.activeEvents);
+    all[ctxKey()] = Object.fromEntries(EVENT_FIELDS.map(id => [id, $('#' + id).value]));
+    cfg.activeEvents = all;
+    window.api.saveConfig({ activeEvents: all });
+    renderEventChip();
+    renderOnboarding();
+  }
+  EVENT_FIELDS.forEach(id => $('#' + id).addEventListener('change', saveActiveEvent));
+  // Typing saves too (debounced), so closing the window right after an edit keeps it.
+  let saveTimer = 0;
+  ['target-event-input', 'event-id-input', 'duration-days-input'].forEach(id => $('#' + id).addEventListener('input', () => {
+    clearTimeout(saveTimer); saveTimer = setTimeout(saveActiveEvent, 600);
+    renderEventChip();
+  }));
+
+  function restoreEventInputs() {
+    const saved = savedEvent();
+    ['target-event-input', 'event-id-input', 'start-date-input', 'duration-days-input'].forEach(id => {
+      const el = $('#' + id);
+      el.value = saved[id] != null ? saved[id] : (el.defaultValue || '');
+    });
+    updateTimesPreview();
+    renderEventChip();
+  }
+
+  // Chip claims only what is filled: name · ID · start; amber when a part is missing.
+  let sprintWindow = null;
+  function renderEventChip() {
+    const t = $('#target-event-input').value.trim();
+    const id = $('#event-id-input').value.trim();
+    const start = $('#start-date-input').value;
+    const chip = $('#active-event-chip');
+    const missing = [!id && 'Event ID', !isIsoDate(start) && 'start date'].filter(Boolean);
+    const day = start ? start.slice(0, 10) : '';
+    const win = sprintWindow && sprintWindow.start ? `${sprintWindow.name} · ${fmtRange(sprintWindow.start, sprintWindow.end)}` : '';
+    chip.textContent = !t ? (win ? `No event set · ${win}` : 'No event set') : [t, id && `ID ${id}`, day].filter(Boolean).join(' · ') + (missing.length ? ` (${missing.join(', ')} missing)` : '');
+    chip.classList.toggle('set', !!t && !missing.length);
+    chip.classList.toggle('partial', !!t && missing.length > 0);
+    chip.title = (win ? `Sprint on the board: ${win}. ` : '') + (!t ? 'No event set. Click to open the Event Pipeline.'
+      : missing.length ? `Missing: ${missing.join(', ')}. Cycle tabs need them. Click to fill them in.` : 'Active event. Click to open the Event Pipeline.');
+    gateRunAll();
+    gateWriters();
+  }
+  // A field shows its error only after the user has been in it.
+  ['focusout', 'change'].forEach(t => document.addEventListener(t, e => {
+    if (e.target.matches && e.target.matches('input, select, textarea')) { e.target.dataset.touched = '1'; gateRunAll(); gateWriters(); }
+  }));
+  $('#active-event-chip').addEventListener('click', () => navigateTo('main-events-view'));
+  const designPathNow = async () => activeBranchRoot() ? window.api.resolveDesignPath(activeBranchRoot(), cfg.activeWorkspace) : null;
+  // Next event ID not used in any branch x workspace, for the start date's month.
+  $('#event-id-suggest-btn').addEventListener('click', async () => {
+    const designPath = await designPathNow();
+    if (!designPath) { toast('Set the branch path in Settings first.', 'error'); return; }
+    const r = await window.api.nextEventId({ designPath, startDate: $('#start-date-input').value || undefined });
+    if (!r || !r.success) { toast(`Could not read the used IDs: ${(r && r.error) || 'no answer'}`, 'error'); return; }
+    const f = $('#event-id-input');
+    f.value = r.next_id;
+    f.dispatchEvent(new Event('input', { bubbles: true }));
+    f.dataset.touched = '1';
+    $('#event-id-hint').textContent = `Highest used: ${r.highest}${r.highest_in ? ` (${r.highest_in})` : ''}.`;
+    renderEventChip();
+  });
+  $('#start-date-input').addEventListener('input', renderEventChip);
+
+  // Any [data-goto] button jumps to that view.
+  document.addEventListener('click', e => { const g = e.target.closest && e.target.closest('[data-goto]'); if (g) navigateTo(g.dataset.goto); });
+  $('#check-audit-link').addEventListener('click', () => { navigateTo('main-events-view'); $('.audit-card').open = true; $('#audit-run-btn').scrollIntoView({ block: 'center' }); $('#audit-run-btn').focus(); });
+
+  // ---------------- Preferences ----------------
+  function applyPrefs() {
+    document.documentElement.classList.toggle('reduce-motion', !!cfg.reduceMotion);
+    $('#pref-reduce-motion').checked = !!cfg.reduceMotion;
+    $('#pref-commit-prefix').value = cfg.commitPrefix || '';
+    $('#pref-theme').value = cfg.theme || 'dark';
+    const light = cfg.theme === 'light' || (cfg.theme === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
+    document.documentElement.dataset.theme = light ? 'light' : 'dark';
+    if (window.api.setTheme) window.api.setTheme(cfg.theme || 'dark');
+  }
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (cfg.theme === 'system') applyPrefs(); });
+  $('#pref-theme').addEventListener('change', e => { cfg.theme = e.target.value; window.api.saveConfig({ theme: cfg.theme }); applyPrefs(); });
+  $('#pref-reduce-motion').addEventListener('change', e => { cfg.reduceMotion = e.target.checked; window.api.saveConfig({ reduceMotion: cfg.reduceMotion }); applyPrefs(); });
+  $('#pref-commit-prefix').addEventListener('change', e => { cfg.commitPrefix = e.target.value; window.api.saveConfig({ commitPrefix: cfg.commitPrefix }); });
+
+  // ---------------- Workspace status strip + Commit view ----------------
+  let wsLast = null;
+  let lastConvert = '';
+
+  async function refreshWsStatus() {
+    const strip = $('#ws-strip');
+    const root = activeBranchRoot();
+    if (!root) { wsLast = null; strip.textContent = 'Workspace: branch path not set'; renderOnboarding(); return null; }
+    const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
+    const r = Object.assign({ modified: [], locked: [], needs_lock: [], open: [] }, await window.api.wsStatus({ designPath }));
+    wsLast = r.success ? { ...r, designPath } : null;
+    strip.classList.toggle('bad', !r.success);
+    if (!r.success) {
+      strip.textContent = 'Workspace: ' + String(r.output || 'unavailable').split('\n')[0];
+    } else {
+      const parts = [r.svn_error ? 'SVN unavailable' : `SVN r${r.rev}`, `${r.modified.length} modified`];
+      if (r.locked.length) parts.push(`${r.locked.length} locked`);
+      if (r.needs_lock.length) parts.push(`${r.needs_lock.length} read-only, unchanged (lock before editing)`);
+      if (r.open.length) parts.push(`open in Excel: ${r.open.join(', ')}`);
+      if (lastConvert) parts.push(`convert ${lastConvert}`);
+      strip.textContent = parts.join(' · ');
+      strip.classList.toggle('warn', !!(r.open.length || r.svn_error));
+    }
+    if (currentView === 'commit-view') renderCommit();
+    renderOnboarding();
+    return wsLast;
+  }
+  $('#ws-strip').addEventListener('click', () => navigateTo('commit-view'));
+  setInterval(refreshWsStatus, 60000);
+
+  // Writers fail on a workbook Excel holds open or svn keeps read-only: ask before starting.
+  // `books` limits the check to the workbooks this writer touches.
+  async function preflightOpenWorkbooks(books) {
+    const designPath = books && books.length ? await designPathNow() : null;
+    const w = designPath ? Object.assign({ open: [], readonly: [] }, await window.api.wsStatus({ designPath, workbooks: books })) : await refreshWsStatus();
+    if (!w) return true;
+    const mine = f => !books || !books.length || books.some(b => b.toLowerCase() === String(f).toLowerCase());
+    const open = (w.open || []).filter(mine), ro = (w.readonly || []).filter(mine);
+    if (!open.length && !ro.length) return true;
+    const lines = [open.length && `Open in Excel: ${open.join(', ')}. Save and close them first, or the write may fail or miss their unsaved edits.`,
+      ro.length && `Read-only (svn lock needed): ${ro.join(', ')}. Lock them on the Commit view first.`].filter(Boolean);
+    return confirmDialog(lines.join('\n\n'), 'Run anyway', true);
+  }
+
+  // One guard for every writer: required inputs, its own workbooks, no write while a preview runs.
+  // need(): [label, field id, true when the field lives on the Event Pipeline].
+  const pipeId = () => $('#event-id-input').value.trim();
+  const pipeTimes = () => computeEventTimes($('#start-date-input').value, parseInt($('#duration-days-input').value, 10));
+  const val = id => ($('#' + id) || {}).value ? $('#' + id).value.trim() : '';
+  const WRITERS = {
+    'minigame-execute-btn': { books: ['mini_mgr.xlsx'], need: () => [!generatedMinigameRows.length && ['a generated set (Generate set first)', 'minigame-generate-set-btn']] },
+    'bp-execute-btn': { books: ['battle_pass.xlsx', 'item.xlsx'], need: () => [!val('bp-start-time') && ['Start time', 'bp-start-time'], !val('bp-end-time') && ['End time', 'bp-end-time']] },
+    'hbp-execute-btn': { books: ['festivals_bp.xlsx', 'item.xlsx', 'store.xlsx'], need: () => [!val('hbp-holiday-id') && ['Holiday ID', 'hbp-holiday-id'], !val('hbp-start-time') && ['Start time', 'hbp-start-time'], !val('hbp-end-time') && ['End time', 'hbp-end-time']] },
+    'decoshop-execute-btn': { books: ['icon.xlsx', 'item.xlsx', 'asset_ref.xlsx', 'card.xlsx', 'skin_shop.xlsx'], need: () => [pipeId().length < 4 && ['Event ID', 'event-id-input', true], !val('decoshop-event-name') && ['Event name (mode 1)', 'decoshop-event-name'], val('decoshop-event-id-2').length < 4 && ['Event ID (mode 2)', 'decoshop-event-id-2'], !val('decoshop-event-name-2') && ['Event name (mode 2)', 'decoshop-event-name-2']] },
+    'robotpvp-execute-btn': { books: ['robot.xlsx'], need: () => [!cfg.robotCalcPath && ['Robot_Calc.xlsx (Browse)', 'robotpvp-browse-btn'], !val('decoshop-event-name') && ['Decoration Shop event fields', 'decoshop-event-name']] },
+    'streak-execute-btn': { books: ['resident_task.xlsx'], need: () => [] },
+    'weeklygift-execute-btn': { books: ['store.xlsx'], need: () => [] },   // own hint: updateWeeklyGiftPreview
+    'fsg-execute-btn': { books: ['store.xlsx'], need: () => [!isIsoDate(val('fsg-start-date')) && ['Start date (yyyy-mm-dd)', 'fsg-start-date'], !(parseInt(val('fsg-duration-days'), 10) >= 1) && ['Duration (days)', 'fsg-duration-days']] },
+    'trivia-execute-btn': { books: ['localization_quiz.xlsx', 'answer_challenge.xlsx'], need: () => [] },   // empty batch = Auto: next unused
+    'et-execute-btn': { books: ['endless_treasure.xlsx'], need: () => [!isIsoDate(val('et-start-date')) && ['Start date (yyyy-mm-dd)', 'et-start-date'], !val('et-event-name') && ['Event name', 'et-event-name']] },
+    'album-apply-btn': { books: ['card_collection.xlsx', 'item.xlsx', 'difficulty_control.xlsx', 'store.xlsx'], need: () => [] },
+    'ep-apply-btn': { books: ['store.xlsx', 'condition.xlsx', 'ui_dec.xlsx'], need: () => [!val('ep-target') && ['Target event', 'ep-target']] },
+    'pc-apply-btn': { books: ['const.xlsx', 'store.xlsx'], need: () => [!val('pc-label') && ['Scene label', 'pc-label'], !val('pc-card-id') && ['Card ID', 'pc-card-id'], !val('pc-frame-id') && ['Frame ID', 'pc-frame-id']] },
+    'xm-apply-btn': { books: [], need: () => [!val('xm-branch-ws') && ['Branch workspace', 'xm-branch-ws'], !val('xm-trunk-ws') && ['Trunk workspace', 'xm-trunk-ws']] },
+    'chapter-run-btn': { books: ['chest.xlsx', 'item.xlsx', 'notification.xlsx', 'store.xlsx', 'asset_ref.xlsx', 'icon.xlsx', 'pve_chapter.xlsx'], need: () => [!$$('#chapter-steps .chapter-step').length ? ['the step list (still loading)', 'chapter-steps']
+      : !$$('#chapter-steps .chapter-step').some(b => b.checked) && ['at least one step', 'chapter-steps']] },
+  };
+  const WRITER_BTNS = Object.keys(WRITERS);
+  function writerMissing(id) { try { return WRITERS[id].need().filter(Boolean); } catch (e) { return []; } }
+  // Hint line beside each writer button, built once.
+  function writerHint(b) {
+    if (!b.parentElement) return null;
+    let h = b.parentElement.querySelector(`.missing-hint[data-for="${b.id}"]`);
+    if (!h) {
+      h = Object.assign(document.createElement('p'), { className: 'settings-hint missing-hint', hidden: true });
+      h.dataset.for = b.id;
+      h.append(document.createElement('span'));
+      const go = Object.assign(document.createElement('button'), { type: 'button', className: 'secondary-btn small', textContent: 'Open Event Pipeline', hidden: true });
+      go.dataset.goto = 'main-events-view';
+      h.append(' ', go);
+      (b.previousElementSibling && b.previousElementSibling.classList.contains('pv-btn') ? b.previousElementSibling : b).before(h);
+    }
+    return h;
+  }
+  function gateWriters() {
+    WRITER_BTNS.forEach(id => {
+      const b = $('#' + id);
+      if (!b) return;
+      const miss = writerMissing(id);
+      const h = writerHint(b);
+      if (h) {
+        h.hidden = !miss.length;
+        h.firstChild.textContent = miss.length ? `Needs ${miss.map(m => m[0]).join(', ')}.` : '';
+        h.querySelector('button').hidden = !miss.some(m => m[2]);
+      }
+      if (miss.length) { if (!b.disabled) { b.disabled = true; b.dataset.gated = '1'; } }
+      else if (b.dataset.gated) { delete b.dataset.gated; b.disabled = false; }
+      const view = b.closest('.view');
+      if (view) markFieldErrors(`#${view.id}`, miss.filter(m => !m[2]).map(m => m[1]));
+    });
+  }
+  // A tab re-enabling its own button can't bypass the gate.
+  const gateObs = new MutationObserver(ms => ms.forEach(({ target: b }) => {
+    if (!b.disabled && writerMissing(b.id).length) { b.disabled = true; b.dataset.gated = '1'; }
+  }));
+  // Report-only preview for writers that had none: replays the writer with dryRun.
+  const PREVIEW_WRITERS = ['minigame-execute-btn', 'bp-execute-btn', 'hbp-execute-btn', 'decoshop-execute-btn', 'robotpvp-execute-btn',
+    'weeklygift-execute-btn', 'fsg-execute-btn', 'et-execute-btn', 'trivia-execute-btn', 'chapter-run-btn'];
+  function previewPanel(btn) {
+    const foot = btn.closest('.execution-footer') || btn.parentElement;
+    let p = foot.parentElement.querySelector(`.preview-panel[data-for="${btn.id}"]`);
+    if (!p) { p = Object.assign(document.createElement('div'), { className: 'preview-panel' }); p.dataset.for = btn.id; foot.after(p); }
+    return p;
+  }
+  function showPreview(res, btn) {
+    btn.textContent = btn.dataset.label || btn.textContent;
+    btn.removeAttribute('aria-busy');
+    $('#' + btn.id.replace(/-(execute|run)-btn$/, '-preview-changes-btn'))?.removeAttribute('aria-busy');
+    const p = previewPanel(btn);
+    if (!res || !res.success) {
+      p.innerHTML = `<p class="console-log-error">Preview failed: ${escapeHtml((res && (res.error || res.output)) || 'no answer')}</p>`;
+      toast('Preview failed. Nothing was written.', 'error');
+      return;
+    }
+    const ch = res.changes || [], warn = res.warnings || [];
+    const rows = ch.slice(0, 200).map(c => `<tr><td>${escapeHtml(c.workbook)}</td><td>${escapeHtml(c.sheet)}</td><td>${escapeHtml(String(c.key ?? ''))}</td><td>${escapeHtml(c.column)}</td><td class="pv-old">${escapeHtml(String(c.old ?? '—'))}</td><td class="pv-new">${escapeHtml(String(c.new ?? '—'))}</td></tr>`).join('');
+    p.innerHTML = `<p class="settings-hint"><strong>Preview, nothing written:</strong> ${ch.length} cell change(s) in ${escapeHtml((res.workbooks || []).join(', ') || 'no workbook')}.</p>`
+      + (warn.length ? `<ul class="pv-warn">${warn.map(w => `<li>▲ ${escapeHtml(w)}</li>`).join('')}</ul>` : '')
+      + (ch.length ? `<div class="pv-scroll"><table class="mg-preview-table"><thead><tr><th>Workbook</th><th>Sheet</th><th>Row</th><th>Column</th><th>Now</th><th>After</th></tr></thead><tbody>${rows}</tbody></table></div>`
+        + (ch.length > 200 ? `<p class="settings-hint">…and ${ch.length - 200} more (full list in the log).</p>` : '')
+        : '<p class="settings-hint">No changes: the workbooks already hold these values.</p>');
+    if (ch.length > 200) ch.slice(200).forEach(c => log(`preview ${c.workbook}/${c.sheet} ${c.key} ${c.column}: ${c.old} -> ${c.new}`));
+    toast(`Preview ready: ${ch.length} change(s). Nothing was written.`, 'info');
+  }
+  PREVIEW_WRITERS.forEach(id => {
+    const b = $('#' + id);
+    if (!b || !b.parentElement) return;
+    const pv = Object.assign(document.createElement('button'), { type: 'button', className: 'secondary-btn pv-btn', textContent: 'Preview changes' });
+    pv.id = id.replace(/-(execute|run)-btn$/, '-preview-changes-btn');
+    pv.addEventListener('click', () => {
+      const miss = writerMissing(id);
+      if (miss.length) { gateWriters(); toast(`Needs ${miss.map(m => m[0]).join(', ')} first.`, 'error'); return; }
+      if (b.disabled) { toast('Fill in what this tab asks for first.', 'error'); return; }
+      const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
+      ev.preview = true;
+      pv.setAttribute('aria-busy', 'true');   // the next toast clears it
+      b.dispatchEvent(ev);
+    });
+    b.before(pv);
+    // Preview is available exactly when Apply is.
+    const sync = () => { pv.disabled = b.disabled && b.getAttribute('aria-busy') !== 'true'; pv.title = pv.disabled ? 'Available once Apply is: fill in what this tab asks for first.' : 'Works out every change on a temporary copy. Nothing is saved.'; };
+    new MutationObserver(sync).observe(b, { attributes: true, attributeFilter: ['disabled'] });
+    sync();
+  });
+
+  WRITER_BTNS.forEach(id => {
+    const b = $('#' + id);
+    if (!b) return;
+    b.dataset.label = b.textContent.trim();
+    gateObs.observe(b, { attributes: true, attributeFilter: ['disabled'] });
+    b.addEventListener('click', async e => {
+      if (e.preview) return;   // report-only: no pre-flight needed
+      if (b.dataset.preflightOk) { delete b.dataset.preflightOk; return; }
+      e.stopImmediatePropagation();
+      const miss = writerMissing(id);
+      if (miss.length) { gateWriters(); toast(`Needs ${miss.map(m => m[0]).join(', ')} first.`, 'error'); return; }
+      const view = b.closest('.view');
+      if (view && view.querySelector('[aria-busy="true"]')) { toast('Wait for the preview to finish first.', 'error'); return; }
+      if (!await preflightOpenWorkbooks(WRITERS[id].books)) return;
+      b.dataset.preflightOk = '1';
+      b.click();
+    }, true);
+  });
+
+  function commitLockCandidates() {
+    return wsLast ? wsLast.modified.filter(m => !m.locked && m.status === 'modified' && /\.xlsx$/i.test(m.file)) : [];
+  }
+
+  function renderCommit() {
+    const out = $('#commit-results');
+    const w = wsLast;
+    $('#commit-lock-btn').disabled = !commitLockCandidates().length;
+    $('#commit-message-row').hidden = !w || !!w.svn_error || !w.modified.length;   // nothing to describe
+    if (!w) { out.innerHTML = '<p class="header-subtitle small">Workspace status is unavailable. Check the branch path in Settings.</p>'; return; }
+    if (w.svn_error) { out.innerHTML = `<p class="console-log-error">${escapeHtml(w.svn_error)}</p>`; return; }
+    const empty = !w.modified.length;
+    $('#commit-dialog-btn').disabled = empty;
+    $('#commit-copy-btn').disabled = empty;
+    if (empty) { out.innerHTML = mascot('all-clean', 'Nothing to commit in this workspace. Run a pipeline step or a tab\'s Apply, then Refresh.'); return; }
+    out.innerHTML = '<div class="loc-table-wrap"><table class="mg-preview-table"><thead><tr><th>File</th><th>Status</th><th>Locked by you</th><th></th></tr></thead><tbody>' +
+      w.modified.map((m, n) => `<tr><td class="mono">${escapeHtml(m.file)}</td><td>${escapeHtml(m.status)}</td><td>${m.locked ? 'yes' : '—'}</td>` +
+        `<td>${m.status === 'modified' ? `<button type="button" class="secondary-btn small" data-diff="${n}">Diff</button>` : ''}</td></tr>`).join('') +
+      '</tbody></table></div>' + (w.open.length ? `<p class="console-log-error">Save and close in Excel first: ${escapeHtml(w.open.join(', '))}</p>` : '');
+    const msg = $('#commit-message');
+    if (!msg.dataset.touched) msg.value = commitMessage(w);
+  }
+
+  // House format: "<prefix><event>: <summary>" then one line per file.
+  function commitMessage(w) {
+    const t = $('#target-event-input').value.trim();
+    const p = (cfg.commitPrefix || '').trim();
+    const prefix = p ? p + ' ' : '';
+    const head = `${prefix}${t ? t + ': ' : ''}update ${w.modified.length} file(s) via Event Automator`;
+    return [head, '', ...w.modified.map(m => `- ${m.file} (${m.status})`)].join('\n');
+  }
+  $('#commit-results').addEventListener('click', async e => {
+    const b = e.target.closest('[data-diff]');
+    if (!b || !wsLast) return;
+    const r = await window.api.svnDiffDialog({ designPath: wsLast.designPath, file: wsLast.modified[+b.dataset.diff].file });
+    if (!r.success) toast(r.output, 'error');
+  });
+  $('#commit-message').addEventListener('input', e => { e.target.dataset.touched = '1'; });
+  $('#commit-refresh-btn').addEventListener('click', refreshWsStatus);
+  $('#commit-copy-btn').addEventListener('click', async () => {
+    await navigator.clipboard.writeText($('#commit-message').value);
+    toast('Commit message copied.', 'success');
+  });
+  $('#commit-lock-btn').addEventListener('click', async () => {
+    const files = commitLockCandidates().map(m => m.file);
+    const btn = $('#commit-lock-btn');
+    btn.disabled = true;
+    const r = await window.api.svnLock({ designPath: wsLast.designPath, files });
+    log(r.output, r.success ? 'console-log-success' : 'console-log-error');
+    toast(r.success ? `Locked ${files.length} file(s).` : 'svn lock failed: see the log.', r.success ? 'success' : 'error');
+    await refreshWsStatus();
+  });
+  $('#commit-dialog-btn').addEventListener('click', async () => {
+    const w = wsLast || await refreshWsStatus();
+    if (!w) { toast('Workspace status is unavailable.', 'error'); return; }
+    const r = await window.api.svnCommitDialog({ designPath: w.designPath });
+    if (!r.success) toast(r.output, 'error');
+  });
+
+  // ---------------- First-run checklist ----------------
+  function renderOnboarding() {
+    const card = $('#onboarding-card');
+    const steps = [
+      ['Set the branch folder in Settings', !!activeBranchRoot()],
+      ['Design folder found for this workspace', $('#context-status').classList.contains('ok')],
+      ['SVN reachable for this workspace', !!(wsLast && !wsLast.svn_error)],
+      ['Pick an event type and type the target event name', !!$('#target-event-input').value.trim()],
+    ];
+    card.hidden = steps.slice(0, 3).every(st => st[1]);   // setup only; the event line is a reminder
+    $('#onboarding-list').innerHTML = steps.map(([t, ok]) =>
+      `<li class="${ok ? 'done' : ''}"><span aria-hidden="true">${ok ? '✓' : '○'}</span> ${escapeHtml(t)}</li>`).join('');
+  }
+  $('#onboarding-settings-btn').addEventListener('click', () => navigateTo('settings-view'));
+
+  // ---------------- Help view ----------------
+  async function renderHelp() {
+    const ext = window.api.claudeExtension ? await window.api.claudeExtension() : false;
+    const steps = [
+      ['Branch folder set in Settings', !!activeBranchRoot()],
+      ['Design folder found for this workspace', $('#context-status').classList.contains('ok')],
+      ['SVN reachable for this workspace', !!(wsLast && !wsLast.svn_error)],
+      ['Claude Desktop extension installed (Localization, Art Requirements)', !!ext],
+    ];
+    $('#help-setup-list').innerHTML = steps.map(([t, ok]) =>
+      `<li class="${ok ? 'done' : ''}"><span aria-hidden="true">${ok ? '✓' : '○'}</span> ${escapeHtml(t)}<span class="sr-only">${ok ? ': done' : ': not done'}</span></li>`).join('');
+  }
+  $('#help-settings-btn').addEventListener('click', () => navigateTo('settings-view'));
+  $$('#help-view .link-btn[data-goto]').forEach(b => b.addEventListener('click', () => navigateTo(b.dataset.goto)));
+
+  // ---------------- Localization context ----------------
+  async function renderLocContext() {
+    const t = $('#target-event-input').value.trim();
+    $('#loc-event').innerHTML = t
+      ? `Active event: <strong>${escapeHtml(t)}</strong>. Strings you translate here are for it unless you say otherwise.`
+      : 'No active event. Set one on the <button class="link-btn" data-goto="main-events-view">Event Pipeline</button> to keep strings tied to it.';
+    const ext = window.api.claudeExtension ? await window.api.claudeExtension() : false;
+    $('#loc-ext').innerHTML = ext
+      ? '<span class="path-dot ok" role="img" aria-label="Ready"></span> Claude Desktop extension installed.'
+      : '<span class="path-dot bad" role="img" aria-label="Missing"></span> Claude Desktop extension not installed: Translate will not work. Install event-automator.mcpb in Claude Desktop, then restart it. <button class="link-btn" data-goto="help-view">Setup check</button>';
+    $$('#loc-event .link-btn, #loc-ext .link-btn').forEach(b => b.addEventListener('click', () => navigateTo(b.dataset.goto)));
+  }
+
+  // ---------------- Art Requirements source ----------------
+  function syncArtReqSource() {
+    const type = $('#ideation-event-type').value;
+    const ready = $('#artreq-trigger-card').style.display === 'block';
+    const src = ideationPickedOnePager ? `the One-Pager <strong>${escapeHtml(ideationPickedOnePager.name)}</strong>`
+      : ideationSavedPath ? `the finalized theme <strong>${escapeHtml(ideationSavedPath.split(/[\\/]/).pop())}</strong>` : '';
+    $('#artreq-source').innerHTML = ready && src
+      ? `${escapeHtml(type)} event, written from ${src}.`
+      : `${escapeHtml(type)} event. No source yet: finalize a theme or pick a One-Pager in Ideation. The documents already on file are listed below.`;
+    $('#ideation-next-card').hidden = !ready;
+    $('#ideation-next-text').innerHTML = ready && src ? `Ready to write the Art Requirement from ${src}.` : '';
+  }
+  new MutationObserver(syncArtReqSource).observe($('#artreq-trigger-card'), { attributes: true, attributeFilter: ['style'] });
+  $('#ideation-to-artreq').addEventListener('click', () => navigateTo('artreq-view'));
+  $('#artreq-goto-ideation').addEventListener('click', () => navigateTo('ideation-view'));
+
+  // A clipped select or field shows its full value on hover.
+  function fitTitles(view) {
+    if (!view) return;
+    view.querySelectorAll('select.text-input, input.text-input').forEach(f => {
+      const v = f.tagName === 'SELECT' ? ((f.selectedOptions[0] || {}).textContent || '') : f.value;
+      if (f.dataset.ownTitle === undefined) f.dataset.ownTitle = f.title || '';
+      f.title = v && f.scrollWidth > f.clientWidth + 1 || (f.tagName === 'SELECT' && v.length > 28) ? v : f.dataset.ownTitle;
+    });
+  }
+  document.addEventListener('change', e => { const v = e.target.closest && e.target.closest('.view'); if (v) fitTitles(v); });
+
+  // ---------------- Ctrl+K: go to ----------------
+  function openPalette() {
+    const dlg = $('#palette-dialog'), input = $('#palette-input'), list = $('#palette-list');
+    const group = b => { const s = b.closest('.nav-section, .nav-group'); const l = s && s.querySelector('.nav-section-label, .nav-group-label'); return l ? l.textContent.trim() : 'App'; };
+    const keyOf = v => { const n = ALT_VIEWS.indexOf(v); return n < 0 ? '' : `Alt+${n + 1}`; };
+    const items = $$('.menu-btn[data-view]').map(b => ({ label: `${group(b)} › ${(b.querySelector('.btn-text') || b).textContent.trim()}`, key: keyOf(b.dataset.view), run: () => navigateTo(b.dataset.view) }))
+      .concat([
+        { label: 'Action › Run Check (read-only)', run: () => { navigateTo('check-view'); $('#lint-run-btn').click(); } },
+        { label: 'Action › Open Clone audit', run: () => $('#check-audit-link').click() },
+        { label: 'Action › Refresh workspace status', run: () => refreshWsStatus() },
+        { label: 'Action › Copy commit message', run: () => { navigateTo('commit-view'); $('#commit-copy-btn').click(); } },
+        { label: 'Action › Show or hide the log', key: 'Ctrl+`', run: () => $('#console-toggle').click() },
+      ]);
+    let sel = 0, shown = items;
+    const pick = it => { dlg.close(); it.run(); };
+    const draw = () => {
+      const q = input.value.trim().toLowerCase();
+      shown = items.filter(it => it.label.toLowerCase().includes(q))
+        .sort((a, b) => b.label.toLowerCase().startsWith(q) - a.label.toLowerCase().startsWith(q));
+      sel = Math.max(0, Math.min(sel, shown.length - 1));
+      list.textContent = '';
+      shown.forEach((it, n) => {
+        const b = Object.assign(document.createElement('button'), { type: 'button', className: 'palette-item' + (n === sel ? ' selected' : ''), textContent: it.label });
+        if (it.key) b.appendChild(Object.assign(document.createElement('kbd'), { textContent: it.key }));
+        b.setAttribute('role', 'option');
+        b.setAttribute('aria-selected', String(n === sel));
+        b.addEventListener('click', () => pick(it));
+        list.appendChild(b);
+      });
+      if (!shown.length) list.innerHTML = `<div class="empty-state"><img class="mascot" src="art/empty-no-results.webp" alt="" width="104" height="104"><p class="settings-hint">Nothing matches "${escapeHtml(input.value.trim())}". Try a view name like "convert" or "gift".</p></div>`;
+    };
+    input.value = '';
+    input.oninput = () => { sel = 0; draw(); };
+    input.onkeydown = e => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { sel += e.key === 'ArrowDown' ? 1 : -1; draw(); e.preventDefault(); }
+      else if (e.key === 'Enter' && shown[sel]) { e.preventDefault(); pick(shown[sel]); }
+    };
+    dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
+    draw();
+    dlg.showModal();
+    input.focus();
+  }
+  $('#palette-hint-btn').addEventListener('click', () => openPalette());
+  // Alt+1..7 jump to the main stops of a job; "?" (outside a field) lists everything.
+  const ALT_VIEWS = ['sprint-view', 'main-events-view', 'check-view', 'convert-view', 'commit-view', 'localization-view', 'settings-view'];
+  document.addEventListener('keydown', e => {
+    if (document.querySelector('dialog[open]')) return;
+    if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+    if (e.altKey && !e.ctrlKey && /^[1-7]$/.test(e.key)) { e.preventDefault(); navigateTo(ALT_VIEWS[+e.key - 1]); return; }
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '') || (e.target && e.target.isContentEditable);
+    if (e.key === '?' && !typing) { e.preventDefault(); openPalette(); }
   });
 
   // ---------------- Minigames tab ----------------
   let generatedMinigameRows = [];
+
+  // English for the workbook's Chinese minigame names; unknown names show as-is.
+  const CN_GLOSS = { '赢钱排行榜': 'Coin leaderboard', '挖蘑菇': 'Mushroom dig', '答题挑战': 'Trivia challenge', '大富翁': 'Board game', '控制开关': 'On/off switch' };
+  const glossChip = name => CN_GLOSS[name] ? `<span class="gloss">${escapeHtml(CN_GLOSS[name])} <span class="cn-chip">${escapeHtml(name)}</span></span>` : escapeHtml(name);
 
   // AB-test switch columns found in 活动数据 (e.g. '控制开关 $LNMN2').
   const mgAbColumns = () => (cachedMinigames && cachedMinigames.ab_columns) || [];
@@ -1048,7 +1906,7 @@
       const table = document.createElement('table');
       table.className = 'mg-preview-table mg-edit-table';
       const head = table.createTHead().insertRow();
-      for (const h of ['ID', 'Minigame', 'Start', 'End', 'Double Wk ID', 'Discount ID', '控制开关', ...ab, ''])
+      for (const h of ['ID', 'Minigame', 'Start', 'End', 'Double Wk ID', 'Discount ID', 'On/off 控制开关', ...ab, ''])
         head.appendChild(Object.assign(document.createElement('th'), { textContent: h }));
       const body = table.createTBody();
       const names = (cachedMinigames ? cachedMinigames.minigames : []).map(m => [m.name, m.name]);
@@ -1177,7 +2035,7 @@
       log(`Loaded ${data.minigames.length} minigames. Max ID: ${data.max_id}` +
           (data.max_id_from ? ` (from ${data.max_id_from}; this workspace's last is ${data.local_max_id}) - new IDs continue after it so branches don't clash on merge.` : ''));
       const preview = $('#minigame-next-set-preview');
-      if (preview && data.next_set_template) preview.textContent = data.next_set_template.map(t => t.name).join(' → ');
+      if (preview && data.next_set_template) preview.innerHTML = data.next_set_template.map(t => glossChip(t.name)).join(' → ');
     } catch (e) {
       log(`Error parsing minigame JSON: ${e.message}`, 'console-log-error');
     } finally {
@@ -1203,7 +2061,7 @@
   }
 
   $('#minigame-generate-set-btn').addEventListener('click', () => {
-    if (!cachedMinigames || !cachedMinigames.next_set_template) { log('Minigame configs still loading...', 'console-log-error'); return; }
+    if (!cachedMinigames || !cachedMinigames.next_set_template) { log('Minigame configs still loading…', 'console-log-error'); return; }
 
     const startInput = $('#minigame-set-start-input');
     const cursorStart = parseMgDateTime(startInput.value);
@@ -1250,7 +2108,8 @@
     toast(`Generated ${rows.length} rows for the next set.`, 'success');
   });
 
-  $('#minigame-execute-btn').addEventListener('click', async () => {
+  $('#minigame-execute-btn').addEventListener('click', async (e) => {
+    const dryRun = !!(e && e.preview);
     const rows = generatedMinigameRows;
     if (rows.length === 0) { log('No generated minigame set to commit.', 'console-log-error'); return; }
     const problems = validateMinigameRows();
@@ -1263,9 +2122,10 @@
     const root = activeBranchRoot();
     const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
     const btn = $('#minigame-execute-btn');
-    btn.disabled = true; btn.textContent = 'Committing...';
-    const res = await window.api.minigamesCommit({ designPath, payload: { rows } });
-    btn.disabled = false; btn.textContent = 'Commit to mini_mgr.xlsx';
+    btn.disabled = true; btn.textContent = 'Applying…';
+    const res = await window.api.minigamesCommit({ dryRun, designPath, payload: { rows } });
+    btn.disabled = false; btn.textContent = 'Apply to mini_mgr.xlsx';
+    if (dryRun) return showPreview(res, btn);
 
     if (res.success) {
       log(`Success: ${res.stdout}`, 'console-log-success');
@@ -1327,14 +2187,15 @@
       $('#bp-point-mode').textContent = `${mode} Points (${days} days)`;
       $('#bp-prev-template').textContent = `BP ${template}`;
     } else {
-      $('#bp-point-mode').textContent = 'Enter valid dates...';
-      $('#bp-prev-template').textContent = '...';
+      $('#bp-point-mode').textContent = 'Set start and end time to see the mode.';
+      $('#bp-prev-template').textContent = '—';
     }
   }
   $('#bp-start-time').addEventListener('input', updateBPPreview);
   $('#bp-end-time').addEventListener('input', updateBPPreview);
 
-  $('#bp-execute-btn').addEventListener('click', async () => {
+  $('#bp-execute-btn').addEventListener('click', async (e) => {
+    const dryRun = !!(e && e.preview);
     if (!cachedBP) return;
     const start = new Date($('#bp-start-time').value);
     const end = new Date($('#bp-end-time').value);
@@ -1355,12 +2216,13 @@
     const root = activeBranchRoot();
     const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
     const btn = $('#bp-execute-btn');
-    btn.disabled = true; btn.textContent = 'Committing...';
-    const res = await window.api.bpCommit({ designPath, payload });
-    btn.disabled = false; btn.textContent = 'Commit BattlePass Config';
+    btn.disabled = true; btn.textContent = 'Applying…';
+    const res = await window.api.bpCommit({ dryRun, designPath, payload });
+    btn.disabled = false; btn.textContent = 'Apply Pet Battlepass Config';
+    if (dryRun) return showPreview(res, btn);
 
     if (res.success) {
-      toast('BattlePass configuration updated across all sheets!', 'success');
+      toast('Pet Battlepass configuration updated across all sheets.', 'success');
       cachedBP = null;
       loadBP();
     } else {
@@ -1399,7 +2261,8 @@
   }
   $('#hbp-holiday-id').addEventListener('input', updateHBPPreview);
 
-  $('#hbp-execute-btn').addEventListener('click', async () => {
+  $('#hbp-execute-btn').addEventListener('click', async (e) => {
+    const dryRun = !!(e && e.preview);
     const holidayId = $('#hbp-holiday-id').value.trim();
     const start = $('#hbp-start-time').value.trim();
     const end = $('#hbp-end-time').value.trim();
@@ -1409,15 +2272,16 @@
     const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
     const btn = $('#hbp-execute-btn');
     btn.disabled = true;
-    const res = await window.api.hbpCommit({
+    const res = await window.api.hbpCommit({ dryRun,
       designPath,
       payload: { holiday_id: holidayId, start_time: start, end_time: end }
     });
     btn.disabled = false;
+    if (dryRun) return showPreview(res, btn);
 
     if (res.success) {
       log('Holiday BP Commit Successful!', 'console-log-success');
-      toast('Holiday BattlePass configuration updated across all files.', 'success');
+      toast('Holiday Battlepass configuration updated across all files.', 'success');
       cachedHBP = null;
       loadHBP();
     } else {
@@ -1463,7 +2327,8 @@
     if (currentView === 'decoration-shop-view') updateDecoShopPreview();
   });
 
-  $('#decoshop-execute-btn').addEventListener('click', async () => {
+  $('#decoshop-execute-btn').addEventListener('click', async (e) => {
+    const dryRun = !!(e && e.preview);
     const eventId = ($('#event-id-input').value || '').trim();
     const eventName = ($('#decoshop-event-name').value || '').trim();
     const mode1 = $('#decoshop-mode-1').value;
@@ -1473,7 +2338,7 @@
     const priceFrame = ($('#decoshop-price-frame').value || '').trim();
     const priceCardback = ($('#decoshop-price-cardback').value || '').trim();
 
-    if (!eventId || eventId.length < 4) { toast('Please fill in a valid Event ID on the Main Events tab first.', 'error'); return; }
+    if (!eventId || eventId.length < 4) { toast('Please fill in a valid Event ID on the Event Pipeline first.', 'error'); return; }
     if (!eventName) { toast('Please fill in Event Name (Game Mode 1).', 'error'); return; }
     if (!eventId2 || eventId2.length < 4) { toast('Please fill in a valid Event ID (Game Mode 2).', 'error'); return; }
     if (!eventName2) { toast('Please fill in Event Name (Game Mode 2).', 'error'); return; }
@@ -1483,7 +2348,7 @@
     const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
     const btn = $('#decoshop-execute-btn');
     btn.disabled = true;
-    const res = await window.api.decoShopCommit({
+    const res = await window.api.decoShopCommit({ dryRun,
       designPath,
       payload: {
         event_id: eventId,
@@ -1497,6 +2362,7 @@
       }
     });
     btn.disabled = false;
+    if (dryRun) return showPreview(res, btn);
 
     if (res.success) {
       log('Decoration Shop Commit Successful!', 'console-log-success');
@@ -1524,7 +2390,8 @@
     }
   });
 
-  $('#robotpvp-execute-btn').addEventListener('click', async () => {
+  $('#robotpvp-execute-btn').addEventListener('click', async (e) => {
+    const dryRun = !!(e && e.preview);
     if (!cfg.robotCalcPath) { toast('Please browse for Robot_Calc.xlsx first.', 'error'); return; }
     const { frame1Alias, frame2Alias, cardbackAlias, valid } = computeDecoShopAliases();
     if (!valid) { toast('Fill in the Decoration Shop event fields above first — the same aliases are reused here.', 'error'); return; }
@@ -1536,9 +2403,12 @@
     const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
     const btn = $('#robotpvp-execute-btn');
     btn.disabled = true;
-    const res = await window.api.robotPvpCommit({
+    const seedKey = JSON.stringify([frame1Alias, frame2Alias, cardbackAlias, frameWeight, cardbackWeight, cfg.robotCalcPath]);
+    if (robotSeed.key !== seedKey) robotSeed = { key: seedKey, seed: Math.floor(Math.random() * 2147483647) };
+    const res = await window.api.robotPvpCommit({ dryRun,
       designPath,
       payload: {
+        seed: robotSeed.seed,
         robot_calc_path: cfg.robotCalcPath,
         frame_aliases: [frame1Alias, frame2Alias],
         cardback_alias: cardbackAlias,
@@ -1547,6 +2417,7 @@
       }
     });
     btn.disabled = false;
+    if (dryRun) return showPreview(res, btn);
 
     if (res.output) log(res.output, res.success ? 'console-log-line' : 'console-log-error');
 
@@ -1560,7 +2431,7 @@
   });
 
   // ---------------- Streak Challenge tab ----------------
-  // Start Date + Duration are reused directly from the Main Events tab (not re-entered here) —
+  // Start Date + Duration are reused directly from the Event Pipeline (not re-entered here) —
   // same rationale as Event ID: one source of truth for "this event's" dates.
   function updateStreakPreview() {
     const eventId = ($('#event-id-input').value || '').trim();
@@ -1571,8 +2442,8 @@
     $('#streak-duration-display').value = Number.isFinite(duration) ? duration : '';
     const times = computeEventTimes(startDateStr, duration);
     if (!times) {
-      $('#streak-preview-end-date').textContent = '...';
-      $('#streak-preview-rows').textContent = '...';
+      $('#streak-preview-end-date').textContent = '—';
+      $('#streak-preview-rows').textContent = '—';
       return;
     }
     $('#streak-preview-end-date').textContent = times.endTime;
@@ -1679,9 +2550,9 @@
     const eventId = ($('#event-id-input').value || '').trim();
     const eventName = ($('#streak-event-name').value || '').trim();
     const times = computeEventTimes($('#start-date-input').value, parseInt($('#duration-days-input').value, 10));
-    if (!eventId || eventId.length < 4) { toast('Please fill in a valid Event ID on the Main Events tab first.', 'error'); return null; }
+    if (!eventId || eventId.length < 4) { toast('Please fill in a valid Event ID on the Event Pipeline first.', 'error'); return null; }
     if (!eventName) { toast('Please fill in Event Name.', 'error'); return null; }
-    if (!times) { toast('Please fill in Start Date and Duration (days) on the Main Events tab first.', 'error'); return null; }
+    if (!times) { toast('Please fill in Start Date and Duration (days) on the Event Pipeline first.', 'error'); return null; }
     return { event_id: eventId, event_name: eventName, start_time: times.startTime, end_time: times.endTime };
   }
 
@@ -1751,7 +2622,7 @@
   });
 
   // ---------------- Weekly Gift tab ----------------
-  // Start Date + Duration are reused directly from the Main Events tab, same as Streak
+  // Start Date + Duration are reused directly from the Event Pipeline, same as Streak
   // Challenge. weekly_gift is a fixed weekly grid the event "claims" rows from by date
   // overlap (ceil(duration/7) rows) — it does not clone anything per event.
   function updateWeeklyGiftPreview() {
@@ -1762,9 +2633,13 @@
     $('#weeklygift-start-date-display').value = startDateStr || '';
     $('#weeklygift-duration-display').value = Number.isFinite(duration) ? duration : '';
     const times = computeEventTimes(startDateStr, duration);
+    const missing = [eventId.length < 4 && 'Event ID', !times && 'start date + duration'].filter(Boolean);
+    $('#weeklygift-execute-btn').disabled = missing.length > 0;
+    $('#weeklygift-missing').hidden = !missing.length;
+    $('#weeklygift-missing-text').textContent = `Set the ${missing.join(' and ')} on the Event Pipeline first; this tab reuses them.`;
     if (!times) {
-      $('#weeklygift-preview-end-date').textContent = '...';
-      $('#weeklygift-preview-rows').textContent = '...';
+      $('#weeklygift-preview-end-date').textContent = '—';
+      $('#weeklygift-preview-rows').textContent = '—';
       return;
     }
     $('#weeklygift-preview-end-date').textContent = times.endTime;
@@ -1776,20 +2651,21 @@
     });
   });
 
-  $('#weeklygift-execute-btn').addEventListener('click', async () => {
+  $('#weeklygift-execute-btn').addEventListener('click', async (e) => {
+    const dryRun = !!(e && e.preview);
     const eventId = ($('#event-id-input').value || '').trim();
     const startDateStr = $('#start-date-input').value;
     const duration = parseInt($('#duration-days-input').value, 10);
     const times = computeEventTimes(startDateStr, duration);
 
-    if (!eventId || eventId.length < 4) { toast('Please fill in a valid Event ID on the Main Events tab first.', 'error'); return; }
-    if (!times) { toast('Please fill in Start Date and Duration (days) on the Main Events tab first.', 'error'); return; }
+    if (!eventId || eventId.length < 4) { toast('Please fill in a valid Event ID on the Event Pipeline first.', 'error'); return; }
+    if (!times) { toast('Please fill in Start Date and Duration (days) on the Event Pipeline first.', 'error'); return; }
 
     const root = activeBranchRoot();
     const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
     const btn = $('#weeklygift-execute-btn');
     btn.disabled = true;
-    const res = await window.api.weeklyGiftCommit({
+    const res = await window.api.weeklyGiftCommit({ dryRun,
       designPath,
       payload: {
         event_id: eventId,
@@ -1798,6 +2674,7 @@
       }
     });
     btn.disabled = false;
+    if (dryRun) return showPreview(res, btn);
 
     if (res.output) log(res.output, res.success ? 'console-log-line' : 'console-log-error');
 
@@ -1836,7 +2713,7 @@
       log(`Full Screen Gift metadata loaded. Next ID: ${cachedFSG.next_id}`);
       logOtherBranchIds(cachedFSG);
       if (!$('#fsg-start-date').value && cachedFSG.suggested_next_start) {
-        $('#fsg-start-date').value = cachedFSG.suggested_next_start;
+        $('#fsg-start-date').value = String(cachedFSG.suggested_next_start || '').slice(0, 10);
       }
       if (!$('#fsg-duration-days').value) $('#fsg-duration-days').value = cachedFSG.window_days;
       updateFSGPreview();
@@ -1852,9 +2729,9 @@
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDateStr);
     const days = parseInt($('#fsg-duration-days').value, 10);
     if (!m || !(days >= 1)) {
-      $('#fsg-preview-alias').textContent = m ? `全屏礼包${m[1].slice(2)}${m[2]}${m[3]}` : '...';
-      $('#fsg-preview-start').textContent = '...';
-      $('#fsg-preview-end').textContent = '...';
+      $('#fsg-preview-alias').textContent = m ? `全屏礼包${m[1].slice(2)}${m[2]}${m[3]}` : '—';
+      $('#fsg-preview-start').textContent = '—';
+      $('#fsg-preview-end').textContent = '—';
       return;
     }
     const [, y, mo, d] = m;
@@ -1868,8 +2745,9 @@
   $('#fsg-start-date').addEventListener('input', updateFSGPreview);
   $('#fsg-duration-days').addEventListener('input', updateFSGPreview);
 
-  $('#fsg-execute-btn').addEventListener('click', async () => {
-    if (!cachedFSG) { toast('Full Screen Gift metadata still loading...', 'error'); return; }
+  $('#fsg-execute-btn').addEventListener('click', async (e) => {
+    const dryRun = !!(e && e.preview);
+    if (!cachedFSG) { toast('Full Screen Gift metadata still loading…', 'error'); return; }
     const startDateStr = $('#fsg-start-date').value.trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(startDateStr)) { toast('Please enter a valid Start Date (yyyy-mm-dd).', 'error'); return; }
     const durationDays = parseInt($('#fsg-duration-days').value, 10);
@@ -1878,9 +2756,10 @@
     const root = activeBranchRoot();
     const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
     const btn = $('#fsg-execute-btn');
-    btn.disabled = true; btn.textContent = 'Committing...';
-    const res = await window.api.fullScreenGiftCommit({ designPath, payload: { start_date: startDateStr, duration_days: durationDays } });
-    btn.disabled = false; btn.textContent = 'Commit Full Screen Gift';
+    btn.disabled = true; btn.textContent = 'Applying…';
+    const res = await window.api.fullScreenGiftCommit({ dryRun, designPath, payload: { start_date: startDateStr, duration_days: durationDays } });
+    btn.disabled = false; btn.textContent = 'Apply Full Screen Gift';
+    if (dryRun) return showPreview(res, btn);
 
     if (res.output) log(res.output, res.success ? 'console-log-line' : 'console-log-error');
 
@@ -1921,7 +2800,7 @@
       log(`Endless Treasure metadata loaded. Next chain IDs: ${cachedEndlessTreasure.next_chain_ids}`);
       logOtherBranchIds(cachedEndlessTreasure);
       if (!$('#et-start-date').value && cachedEndlessTreasure.suggested_next_start) {
-        $('#et-start-date').value = cachedEndlessTreasure.suggested_next_start;
+        $('#et-start-date').value = String(cachedEndlessTreasure.suggested_next_start || '').slice(0, 10);
       }
       updateEndlessTreasurePreview();
     } catch (e) {
@@ -1937,9 +2816,9 @@
     const eventName = $('#et-event-name').value.trim();
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDateStr);
     if (!m || !eventName) {
-      $('#et-preview-start').textContent = '...';
-      $('#et-preview-end').textContent = '...';
-      $('#et-preview-theme').textContent = '...';
+      $('#et-preview-start').textContent = '—';
+      $('#et-preview-end').textContent = '—';
+      $('#et-preview-theme').textContent = '—';
       return;
     }
     const [, y, mo, d] = m;
@@ -1953,8 +2832,9 @@
   $('#et-event-name').addEventListener('input', updateEndlessTreasurePreview);
   $('#et-refresh-btn').addEventListener('click', () => loadEndlessTreasure(true));
 
-  $('#et-execute-btn').addEventListener('click', async () => {
-    if (!cachedEndlessTreasure) { toast('Endless Treasure metadata still loading...', 'error'); return; }
+  $('#et-execute-btn').addEventListener('click', async (e) => {
+    const dryRun = !!(e && e.preview);
+    if (!cachedEndlessTreasure) { toast('Endless Treasure metadata still loading…', 'error'); return; }
     const startDateStr = $('#et-start-date').value.trim();
     const eventName = $('#et-event-name').value.trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(startDateStr)) { toast('Please enter a valid Start Date (yyyy-mm-dd).', 'error'); return; }
@@ -1963,9 +2843,10 @@
     const root = activeBranchRoot();
     const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
     const btn = $('#et-execute-btn');
-    btn.disabled = true; btn.textContent = 'Committing...';
-    const res = await window.api.endlessTreasureCommit({ designPath, payload: { start_date: startDateStr, event_name: eventName } });
-    btn.disabled = false; btn.textContent = 'Commit Endless Treasure';
+    btn.disabled = true; btn.textContent = 'Applying…';
+    const res = await window.api.endlessTreasureCommit({ dryRun, designPath, payload: { start_date: startDateStr, event_name: eventName } });
+    btn.disabled = false; btn.textContent = 'Apply Endless Treasure';
+    if (dryRun) return showPreview(res, btn);
 
     if (res.output) log(res.output, res.success ? 'console-log-line' : 'console-log-error');
 
@@ -2005,14 +2886,14 @@
 
   function showAlbumPlan(p) {
     $('#album-cycle').textContent = `${p.after_cycle} → ${p.cycle_id}`;
-    $('#album-dates').textContent = `${p.cycle_start.slice(0, 10)} → ${p.cycle_end.slice(0, 10)}`;
+    $('#album-dates').innerHTML = `<span class="nowrap">${escapeHtml(p.cycle_start.slice(0, 10))}</span> → <span class="nowrap">${escapeHtml(p.cycle_end.slice(0, 10))}</span>`;
     const ids = Object.values(p.pack_ids);
-    $('#album-packs').textContent = ids.length ? `${ids[0]}…${ids[ids.length - 1]} (${ids.length})` : '...';
+    $('#album-packs').textContent = ids.length ? `${ids[0]}…${ids[ids.length - 1]} (${ids.length})` : '—';
     $('#album-token').textContent = `${p.token_item.old} → ${p.token_item.new}`;
     const lines = [
       'Packs: ' + Object.entries(p.pack_ids).map(([o, n]) => `${o}→${n}`).join('  '),
       'Event starts: ' + p.event_starts.join(', '),
-      'refresh_by_day: ' + Object.entries(p.refresh_by_day).map(([k, v]) => `${k} ${v}`).join(' | '),
+      'refresh_by_day: ' + Object.entries(p.refresh_by_day).map(([k, v]) => `${k} ${String(v).replace(/\//g, '-')}`).join(' | '),
       'recommend_gift:',
       ...Object.entries(p.recommend_gift).map(([k, [s, e]]) => `  ${k}  ${s} → ${e}`),
       ...(p.warnings || []).map(w => '⚠ ' + w),
@@ -2080,25 +2961,25 @@
     const i = albumInputs();
     if (!i.calcPath) { toast('Browse for the calculation workbook first.', 'error'); return; }
     if (i.eventStarts && i.eventStarts.length !== 4) { toast('Event starts needs exactly 4 dates.', 'error'); return; }
-    if (apply && albumKey(i) !== albumDryKey) { toast('Inputs changed since the dry run — run it again first.', 'error'); return; }
-    if (apply && !confirm('Write the new card collection cycle into this workspace\'s workbooks?\n\nThe workbooks are backed up first; nothing is committed.')) return;
+    if (apply && albumKey(i) !== albumDryKey) { toast('Inputs changed since the preview — run it again first.', 'error'); return; }
+    if (apply && !await confirmDialog('Write the new card collection cycle into this workspace\'s workbooks?\n\nThe workbooks are backed up first; nothing is committed.', 'Apply album cycle')) return;
     const root = activeBranchRoot();
     const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
     const btn = apply ? $('#album-apply-btn') : $('#album-dry-btn');
     const label = btn.textContent;
-    btn.disabled = true; btn.textContent = apply ? 'Applying...' : 'Running (about a minute)...';
-    log(apply ? 'Applying the card collection cycle...' : 'Dry run: card collection cycle (nothing is saved)...');
+    btn.disabled = true; btn.textContent = apply ? 'Applying…' : 'Running…';
+    log(apply ? 'Applying the card collection cycle...' : 'Preview: card collection cycle (nothing is saved)...');
     const res = await window.api.albumRun({ designPath, calcPath: i.calcPath, weeks: i.weeks, eventStarts: i.eventStarts, apply });
     btn.textContent = label; btn.disabled = false;
     let r = null;
     try { r = res.success ? JSON.parse(res.stdout) : null; } catch (e) { /* reported below */ }
     if (!r) {
-      log(`Album ${apply ? 'apply' : 'dry run'} failed: ${res.output}`, 'console-log-error');
-      toast((apply ? 'Apply' : 'Dry run') + ' failed: ' + res.output, 'error');
+      log(`Album ${apply ? 'apply' : 'preview'} failed: ${res.output}`, 'console-log-error');
+      toast((apply ? 'Apply' : 'Preview') + ' failed: ' + res.output, 'error');
       albumReset();
       return;
     }
-    showAlbumResult(r, apply ? 'applied' : 'dry run');
+    showAlbumResult(r, apply ? 'applied' : 'preview');
     if (apply) {
       log('Album Collection applied. Review svn diff, then run coder_convert.', 'console-log-success');
       toast('New card collection cycle written. Review and convert before committing.', 'success');
@@ -2109,7 +2990,7 @@
     } else {
       albumDryKey = albumKey(i);
       $('#album-apply-btn').disabled = false;
-      log('Album dry run clean — Apply is unlocked.', 'console-log-success');
+      log('Album preview clean — Apply is unlocked.', 'console-log-success');
     }
   }
   $('#album-dry-btn').addEventListener('click', () => runAlbum(false));
@@ -2183,7 +3064,7 @@
   function showEventPacks(r, mode) {
     $('#ep-slot').textContent = r.letter_from === r.letter ? r.letter : `${r.letter_from} → ${r.letter}`;
     $('#ep-src').textContent = r.source || `${r.target} (re-run)`;
-    $('#ep-gifts').textContent = r.gift_ids ? `${r.gift_ids[0]}…${r.gift_ids[1]}` : '...';
+    $('#ep-gifts').textContent = r.gift_ids ? `${r.gift_ids[0]}…${r.gift_ids[1]}` : '—';
     $('#ep-prev').textContent = r.previous_event || '—';
     const lines = [
       `${r.target}  id ${r.event_id}  ${String(r.start).slice(0, 10)} → ${String(r.end).slice(0, 10)}  (${r.duration_days} d, ${r.stages} packs)`,
@@ -2214,29 +3095,29 @@
   async function runEventPacks(apply) {
     const i = epInputs();
     if (!i.target) return;
-    if (apply && epKey(i) !== epDryKey) { toast('Inputs changed since the dry run — run it again first.', 'error'); return; }
-    if (apply && !confirm(`Write ${i.target}'s event packs into store, condition and ui_dec?\n\nThe workbooks are backed up first; nothing is committed.`)) return;
+    if (apply && epKey(i) !== epDryKey) { toast('Inputs changed since the preview — run it again first.', 'error'); return; }
+    if (apply && !await confirmDialog(`Write ${i.target}'s event packs into store, condition and ui_dec?\n\nThe workbooks are backed up first; nothing is committed.`, 'Apply event packs')) return;
     const designPath = await epDesignPath();
     if (!designPath) return;
     const btn = apply ? $('#ep-apply-btn') : $('#ep-dry-btn');
     const label = btn.textContent;
-    btn.disabled = true; btn.textContent = apply ? 'Applying...' : 'Running...';
-    log(apply ? `Applying ${i.target} event packs...` : `Dry run: ${i.target} event packs (nothing is saved)...`);
+    btn.disabled = true; btn.textContent = apply ? 'Applying…' : 'Running…';
+    log(apply ? `Applying ${i.target} event packs...` : `Preview: ${i.target} event packs (nothing is saved)...`);
     const res = await window.api.eventPacksRun({ designPath, ...i, apply });
     btn.textContent = label; btn.disabled = false;
     let r = null;
     try { r = JSON.parse(res.stdout); } catch (e) { /* reported below */ }
     if (!r || r.error) {
       const msg = (r && r.error) || res.output;
-      log(`Event Packs ${apply ? 'apply' : 'dry run'} failed: ${msg}`, 'console-log-error');
-      toast((apply ? 'Apply' : 'Dry run') + ' failed: ' + msg, 'error');
+      log(`Event Packs ${apply ? 'apply' : 'preview'} failed: ${msg}`, 'console-log-error');
+      toast((apply ? 'Apply' : 'Preview') + ' failed: ' + msg, 'error');
       epReset();
       return;
     }
     if (!$('#ep-progress').value && r.progress) $('#ep-progress').value = r.progress.join(', ');
     if (!$('#ep-days').value && r.days) $('#ep-days').value = r.days.join(', ');
     if (!$('#ep-ranges').value && r.ranges) $('#ep-ranges').value = r.ranges.join('; ');
-    showEventPacks(r, apply ? 'applied' : 'dry run');
+    showEventPacks(r, apply ? 'applied' : 'preview');
     const partner = ((r.blockers || []).find(b => b.partner) || {}).partner;
     $('#ep-letter-btn').classList.toggle('xm-hidden', !partner);
     if (partner) { $('#ep-letter-btn').textContent = `Switch slot to ${partner}`; $('#ep-letter-btn').dataset.letter = partner; }
@@ -2252,7 +3133,7 @@
     } else {
       epDryKey = epKey(epInputs());
       $('#ep-apply-btn').disabled = false;
-      log('Event Packs dry run clean — Apply is unlocked.', 'console-log-success');
+      log('Event Packs preview clean — Apply is unlocked.', 'console-log-success');
     }
   }
 
@@ -2288,8 +3169,8 @@
     if (!/^\d{2}[A-Za-z]+$/.test(i.label) || !/^\d+$/.test(i.card) || !/^\d+$/.test(i.frame)) {
       toast('Label like 27NewYear, and numeric card-back and frame item IDs.', 'error'); return;
     }
-    if (apply && JSON.stringify(i) !== pcDryKey) { toast('Inputs changed since the dry run — run it again first.', 'error'); return; }
-    if (apply && !confirm(`Add popcorn scene ${i.label} to const and store?\n\nThe workbooks are backed up first; nothing is committed.`)) return;
+    if (apply && JSON.stringify(i) !== pcDryKey) { toast('Inputs changed since the preview — run it again first.', 'error'); return; }
+    if (apply && !await confirmDialog(`Add popcorn scene ${i.label} to const and store?\n\nThe workbooks are backed up first; nothing is committed.`, 'Add popcorn scene')) return;
     const designPath = await epDesignPath();
     if (!designPath) return;
     const res = await window.api.popcornRun({ designPath, ...i, apply });
@@ -2304,7 +3185,7 @@
     }
     const x = r.result;
     out.textContent = [
-      `${apply ? 'APPLIED' : 'Dry run (nothing saved)'}: S${x.from_scene} ${x.from_label} → S${x.scene} ${x.label}`,
+      `${apply ? 'APPLIED' : 'Preview (nothing saved)'}: S${x.from_scene} ${x.from_label} → S${x.scene} ${x.label}`,
       `recommend_gift ${x.gifts} (+${x.gift_offset})   store_recharge / store_package ${x.recharges} (+${x.recharge_offset})`,
       `rows: ${Object.entries(x.rows).map(([k, n]) => `${k} ${n}`).join(', ')}`,
       ...x.items.map(s => 'items: ' + s),
@@ -2325,16 +3206,32 @@
   // 78) side by side, so the offset between them is a fact from the data rather
   // than a setting that can drift. Everything downstream keys off that.
   const CHAPTER_STEP_DEFAULT = ['validate', 'reward', 'art', 'asset', 'qa'];
+  // What each step writes (chapter_core.py), shown before Apply; there is no preview.
+  const CHAPTER_WRITES = {
+    magic: () => 'CondFilterConf.json + generated levels in the Level Builder folder [outside the design folder]',
+    upload: () => 'commits screenshots and __Output to svn [outside; svn revert cannot undo a commit]',
+    validate: c => `validation_chapter_${c.new_chapter}.xlsx (report)`,
+    reward: () => 'chest.xlsx, item.xlsx, store.xlsx, notification.xlsx',
+    art: c => `dynamic_map_${c.new_map_id} art folder in the client [outside the design folder]`,
+    asset: () => 'pve_chapter.xlsx, asset_ref.xlsx, icon.xlsx, chest.xlsx, item.xlsx, store.xlsx',
+    map: () => 'map data from the chapter scene via save_map_data.py [outside the design folder]',
+    import: () => 'runs coder_convert: regenerates the Lua config for the whole workspace',
+    sim: () => 'run_conf_2.json, then simulation output in RunCardEx2 [outside the design folder]',
+    balance: c => `level_balance_${c.new_chapter}.xlsx in the simulation output`,
+    qa: c => `qa_validation_chapter_${c.new_chapter}.xlsx (report, reads only)`,
+  };
 
   async function loadChapter(force) {
     if (cachedChapter && !force) { renderChapter(); return; }
     cachedChapter = null;
     const root = activeBranchRoot();
-    if (!root) { log('Cannot load Chapter info: branch path not set.', 'console-log-error'); return; }
+    if (!root) { chapterStatus('Set the branch path in Settings first.'); log('Cannot load Chapter info: branch path not set.', 'console-log-error'); return; }
+    chapterStatus('Reading pve_chapter.xlsx…', 'Loading…');
     const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
-    log('Reading current chapter from pve_chapter.xlsx...');
+    log('Reading current chapter from pve_chapter.xlsx…');
     const res = await window.api.chapterGet({ designPath });
     if (!res.success) {
+      chapterStatus('Could not read pve_chapter.xlsx in this workspace. Check the log, then Refresh.');
       log(`Error loading Chapter info: ${res.output}`, 'console-log-error');
       toast('Could not read pve_chapter.xlsx for this branch/workspace.', 'error');
       return;
@@ -2344,6 +3241,7 @@
       if (cachedChapter.error) {
         log(`Error: ${cachedChapter.error}`, 'console-log-error');
         toast(cachedChapter.error, 'error');
+        chapterStatus(`No chapter found: ${cachedChapter.error}`);
         cachedChapter = null;
         return;
       }
@@ -2355,12 +3253,19 @@
     }
   }
 
+  // Tiles and step list say why they are empty.
+  function chapterStatus(msg, tile) {
+    ['#chapter-cur', '#chapter-new', '#chapter-mapid', '#chapter-range'].forEach(s => { $(s).textContent = tile || 'Not read'; });
+    $('#chapter-steps').innerHTML = `<p class="settings-hint">${escapeHtml(msg)}</p>`;
+    gateWriters();
+  }
+
   function renderChapter() {
     updateChapterSimDisplay();
     if (!cachedChapter) return;
     const c = cachedChapter;
-    $('#chapter-cur').textContent = `章节${c.display_old} (internal ${c.old_chapter})`;
-    $('#chapter-new').textContent = `章节${c.display_new} (internal ${c.new_chapter})`;
+    $('#chapter-cur').textContent = `Chapter ${c.display_old} (章节, internal ${c.old_chapter})`;
+    $('#chapter-new').textContent = `Chapter ${c.display_new} (章节, internal ${c.new_chapter})`;
     $('#chapter-mapid').textContent = c.new_map_id;
     $('#chapter-range').textContent = `${c.level_range[0]} – ${c.level_range[1]}`;
 
@@ -2380,9 +3285,10 @@
         <input type="checkbox" class="chapter-step" value="${s.key}"
           ${CHAPTER_STEP_DEFAULT.includes(s.key) ? 'checked' : ''} ${noPy ? 'disabled' : ''} />
         <span>${escapeHtml(s.label)}</span>
-        ${need ? `<span class="pass-count">${escapeHtml(need.split('(')[0].trim().slice(0, 34))}</span>` : ''}
+        ${need ? `<span class="pass-count pass-need">Needs ${escapeHtml(need.split('(')[0].trim())}</span>` : ''}
       </label>`;
     }).join('');
+    gateWriters();
   }
 
   // The simulation folder is a machine-level tool path, so it persists in
@@ -2426,37 +3332,37 @@
 
   $('#chapter-refresh-btn').addEventListener('click', () => loadChapter(true));
 
-  $('#chapter-run-btn').addEventListener('click', async () => {
-    if (!cachedChapter) { toast('Chapter metadata still loading...', 'error'); return; }
+  $('#chapter-run-btn').addEventListener('click', async (e) => {
+    if (!cachedChapter) { toast('Chapter metadata still loading…', 'error'); return; }
     const steps = $$('#chapter-steps .chapter-step').filter(b => b.checked).map(b => b.value);
     if (!steps.length) { toast('Tick at least one step to run.', 'error'); return; }
 
     const c = cachedChapter;
-    const ok = confirm(
+    const chapterPayload = () => ({
+      workspace: cfg.activeWorkspace, old_chapter: c.old_chapter, new_chapter: c.new_chapter,
+      display_offset: c.display_offset, steps, sim_path: cfg.chapterSimPath || '',
+      lvl_py: cfg.chapterLvlPyPath || '', map_builder: cfg.chapterMapBuilderPath || '', scene_file: ''
+    });
+    if (e && e.preview) {
+      const btn = $('#chapter-run-btn');
+      return showPreview(await window.api.chapterRun({ branchRoot: activeBranchRoot(), payload: chapterPayload(), dryRun: true }), btn);
+    }
+    const ok = await confirmDialog(
       `Roll chapter ${c.display_old} forward to ${c.display_new}?\n\n` +
-      `Steps: ${steps.join(', ')}\n` +
-      `Workspace: ${cfg.activeWorkspace}\n\n` +
-      `This edits the design workbooks in place. Make sure they are not open in ` +
-      `Excel and that you can svn revert if something looks wrong.`
+      `Workspace: ${cfg.activeWorkspace}\n\nWhat it writes:\n` +
+      steps.map(k => `• ${$(`#chapter-steps .chapter-step[value="${k}"]`)?.nextElementSibling?.textContent || k}: ${CHAPTER_WRITES[k] ? CHAPTER_WRITES[k](c) : 'see the log'}`).join('\n') + '\n\n' +
+      `Workbook steps edit files in place; report steps only read. Lines marked [outside] are not covered ` +
+      `by svn revert of the design folder. Close the workbooks in Excel first.`,
+      'Roll chapter forward'
     );
     if (!ok) return;
 
     const root = activeBranchRoot();
     const btn = $('#chapter-run-btn');
-    btn.disabled = true; btn.textContent = 'Running...';
+    btn.disabled = true; btn.textContent = 'Running…';
     const res = await window.api.chapterRun({
       branchRoot: root,
-      payload: {
-        workspace: cfg.activeWorkspace,
-        old_chapter: c.old_chapter,
-        new_chapter: c.new_chapter,
-        display_offset: c.display_offset,
-        steps,
-        sim_path: cfg.chapterSimPath || '',
-        lvl_py: cfg.chapterLvlPyPath || '',
-        map_builder: cfg.chapterMapBuilderPath || '',
-        scene_file: ''
-      }
+      payload: chapterPayload()
     });
     btn.disabled = false; btn.textContent = 'Run Chapter Update';
 
@@ -2471,16 +3377,19 @@
     }
   });
 
+  // One seed per input set: re-previews and the Apply after them draw the same bots.
+  let robotSeed = {};
+
   // ---------------- Trivia Challenge tab ----------------
   async function loadTrivia(force) {
     if (cachedTrivia && !force) { updateTriviaPreview(); return; }
     cachedTrivia = null;
-    $('#trivia-preview-prefix').textContent = '...';
-    $('#trivia-preview-batch').textContent = '...';
-    $('#trivia-preview-count').textContent = '...';
-    $('#trivia-preview-tiers').textContent = '...';
-    $('#trivia-preview-answers').textContent = '...';
-    $('#trivia-preview-status').textContent = '...';
+    $('#trivia-preview-prefix').textContent = '—';
+    $('#trivia-preview-batch').textContent = '—';
+    $('#trivia-preview-count').textContent = '—';
+    $('#trivia-preview-tiers').textContent = '—';
+    $('#trivia-preview-answers').textContent = '—';
+    $('#trivia-preview-status').textContent = '—';
     const root = activeBranchRoot();
     if (!root) { log('Cannot load Trivia Challenge info: branch path not set.', 'console-log-error'); return; }
     log('Loading Trivia Challenge cycle info from mini_mgr.xlsx...');
@@ -2499,7 +3408,7 @@
   function updateTriviaPreview() {
     if (!cachedTrivia) return;
     $('#trivia-preview-prefix').textContent = cachedTrivia.prefix;
-    $('#trivia-preview-batch').textContent = cachedTrivia.batch_number != null ? `#${cachedTrivia.batch_number}` : '...';
+    $('#trivia-preview-batch').textContent = cachedTrivia.batch_number != null ? `#${cachedTrivia.batch_number}` : '—';
     $('#trivia-preview-count').textContent = cachedTrivia.question_count;
     const t = cachedTrivia.tier_counts || {};
     $('#trivia-preview-tiers').textContent = `${t['1'] ?? 0} / ${t['2'] ?? 0} / ${t['3'] ?? 0}`;
@@ -2545,17 +3454,19 @@
   $('#trivia-batch-select').addEventListener('change', () => loadTrivia(true));
   $('#trivia-refresh-btn').addEventListener('click', () => loadTrivia(true));
 
-  $('#trivia-execute-btn').addEventListener('click', async () => {
-    if (!cachedTrivia) { toast('Trivia Challenge info still loading...', 'error'); return; }
+  $('#trivia-execute-btn').addEventListener('click', async (e) => {
+    const dryRun = !!(e && e.preview);
+    if (!cachedTrivia) { toast('Trivia Challenge info still loading…', 'error'); return; }
     if (cachedTrivia.already_current) {
       toast('Nothing to do — the quiz already matches the upcoming cycle.');
       return;
     }
     const root = activeBranchRoot();
     const btn = $('#trivia-execute-btn');
-    btn.disabled = true; btn.textContent = 'Running...';
-    const res = await window.api.triviaRun({ branchRoot: root, workspace: cfg.activeWorkspace, questionsSource: triviaQuestionsSource() });
+    btn.disabled = true; btn.textContent = 'Running…';
+    const res = await window.api.triviaRun({ dryRun, branchRoot: root, workspace: cfg.activeWorkspace, questionsSource: triviaQuestionsSource() });
     btn.disabled = false; btn.textContent = 'Run Trivia Challenge Cycle';
+    if (dryRun) return showPreview(res, btn);
 
     if (res.success) {
       log('Trivia Challenge Cycle Successful!', 'console-log-success');
@@ -2576,7 +3487,6 @@
   let xmLast = null;        // result of the most recent run (dry or apply)
   let xmDryRunKey = '';     // settings fingerprint of the last successful dry run
   let xmRunning = false;
-  let xmArmedUntil = 0;     // two-click confirm on Apply
 
   const XM_INPUT_IDS = ['xm-branch-ws', 'xm-trunk-ws', 'xm-base-rev', 'xm-files', 'xm-on-collision',
     'xm-scope', 'xm-scope-include', 'xm-prefer-branch', 'xm-prefer-trunk', 'xm-yield-trunk', 'xm-auto-ids', 'xm-switch-off',
@@ -2617,7 +3527,7 @@
     const s = xmSettings();
     const stale = !!xmDryRunKey && xmKey(s) !== xmDryRunKey;
     $('#xm-apply-btn').disabled = xmRunning || !xmDryRunKey || stale || !s.branchWs || !s.trunkWs;
-    if (stale) $('#xm-apply-hint').textContent = 'Settings changed since the last dry run — run it again before applying.';
+    if (stale) $('#xm-apply-hint').textContent = 'Settings changed since the last preview — run it again before applying.';
   }
   XM_INPUT_IDS.forEach(id => {
     $('#' + id).addEventListener('input', xmRefreshApplyGate);
@@ -2635,7 +3545,7 @@
   $('#xm-clear-remap-btn').addEventListener('click', () => { $('#xm-remap').value = ''; xmRefreshApplyGate(); });
   $('#xm-load-collisions-btn').addEventListener('click', () => {
     const suggest = (xmLast && xmLast.suggest) || [];
-    if (!suggest.length) { toast('The last dry run reported no ID collisions.'); return; }
+    if (!suggest.length) { toast('The last preview reported no ID collisions.'); return; }
     const existing = $('#xm-remap').value.split('\n').map(l => l.trim()).filter(Boolean);
     // Rows the tool could resolve itself (same Alias already in trunk) arrive with new_id prefilled;
     // "same row, content differs" rows are not ID clashes and are left out (use the collision policy).
@@ -2652,27 +3562,18 @@
     const s = xmSettings();
     if (!s.branchWs || !s.trunkWs) { toast('Set both the branch and trunk workspace paths first.', 'error'); return; }
     if (s.branchWs.toLowerCase() === s.trunkWs.toLowerCase()) { toast('Source and target are the same folder.', 'error'); return; }
-    if (apply) {
-      const now = Date.now();
-      if (now > xmArmedUntil) {
-        xmArmedUntil = now + 6000;
-        $('#xm-apply-btn').textContent = 'Click again to write into trunk';
-        setTimeout(() => { if (Date.now() >= xmArmedUntil && !xmRunning) $('#xm-apply-btn').textContent = 'Apply to Trunk'; }, 6100);
-        return;
-      }
-      xmArmedUntil = 0;
-    }
+    if (apply && !await confirmDialog(`Write the merge into trunk?\n\n${s.trunkWs}\n\nIt writes through Excel and verifies; nothing is committed.`, 'Apply to Trunk', true)) return;
     xmRunning = true;
     const dryBtn = $('#xm-dryrun-btn'), applyBtn = $('#xm-apply-btn');
     dryBtn.disabled = true; applyBtn.disabled = true;
-    dryBtn.textContent = apply ? 'Dry Run (report only)' : 'Running…';
+    dryBtn.textContent = apply ? 'Preview (report only)' : 'Running…';
     applyBtn.textContent = apply ? 'Applying…' : 'Apply to Trunk';
-    log(`Merge to Trunk — ${apply ? 'APPLY' : 'dry run'}: ${s.branchWs} → ${s.trunkWs}`);
+    log(`Merge to Trunk — ${apply ? 'APPLY' : 'preview'}: ${s.branchWs} → ${s.trunkWs}`);
 
     const res = await window.api.xlsxMergeRun({ ...s, apply });
 
     xmRunning = false;
-    dryBtn.disabled = false; dryBtn.textContent = 'Dry Run (report only)'; applyBtn.textContent = 'Apply to Trunk';
+    dryBtn.disabled = false; dryBtn.textContent = 'Preview (report only)'; applyBtn.textContent = 'Apply to Trunk';
     xmLast = res;
     xmRender(res, apply);
     if (res.success) {
@@ -2683,13 +3584,13 @@
         toast('Merged into trunk — review before committing.', 'success');
       } else {
         xmDryRunKey = xmKey(s);
-        $('#xm-apply-hint').textContent = 'Dry run complete with these settings — Apply is unlocked. It writes through Excel, verifies, and never commits.';
-        log('Merge to Trunk: dry run finished.', 'console-log-success');
-        toast('Dry run complete — check the result card.', 'success');
+        $('#xm-apply-hint').textContent = 'Preview complete with these settings — Apply is unlocked. It writes through Excel, verifies, and never commits.';
+        log('Merge to Trunk: preview finished.', 'console-log-success');
+        toast('Preview complete — check the result card.', 'success');
       }
     } else {
       xmDryRunKey = '';
-      log(`Merge to Trunk ${apply ? 'apply' : 'dry run'} failed (exit ${res.code}).`, 'console-log-error');
+      log(`Merge to Trunk ${apply ? 'apply' : 'preview'} failed (exit ${res.code}).`, 'console-log-error');
       toast('Merge failed — see the output pane and the report.', 'error');
     }
     xmRefreshApplyGate();
@@ -2707,7 +3608,7 @@
     $('#xm-result-card').classList.remove('xm-hidden');
     const sm = res.summary || {};
     const t = sm.totals || {};
-    $('#xm-result-mode').textContent = apply ? 'apply' : 'dry run';
+    $('#xm-result-mode').textContent = apply ? 'apply' : 'preview';
     $('#xm-res-revs').textContent = sm.base_rev ? `r${sm.base_rev} → r${sm.branch_rev}` : (res.success ? '…' : 'failed');
     $('#xm-res-add').textContent = sm.totals ? (t.add ?? 0) : '…';
     $('#xm-res-mod').textContent = sm.totals ? (t.mod ?? 0) : '…';
@@ -2869,7 +3770,7 @@
   function fmtWhen(iso) {
     if (!iso) return '';
     const d = new Date(iso);
-    return isNaN(d) ? iso : d.toLocaleString();
+    return isNaN(d) ? iso : d.toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' });
   }
 
   async function refreshIdeationEntries(eventType) {
@@ -2972,7 +3873,7 @@
     const theme = ideationThemes[idx];
 
     const btn = document.querySelector(`.ideation-select-btn[data-idx="${idx}"]`);
-    if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     log(`Saving "${theme.theme_name}" as the final 1-Pager...`);
 
     const res = await window.api.ideationSaveFinal({ eventType, durationDays, theme });
@@ -3186,7 +4087,7 @@
     }
     box.innerHTML = ideationOnePagers.map((d, i) => {
       const picked = ideationPickedOnePager && ideationPickedOnePager.path === d.path;
-      const when = new Date(d.modified).toLocaleString();
+      const when = fmtWhen(d.modified);
       const cls = ['onepager-row', picked ? 'is-picked' : '', d.readable ? '' : 'is-unreadable']
         .filter(Boolean).join(' ');
       // Every format is usable now; a Word or PDF brief is converted to Markdown
@@ -3274,7 +4175,7 @@
     const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
     const btn = $('#ideation-generate-btn');
     const providerLabel = cfg.anthropicApiKey ? 'Claude' : `local Ollama (${cfg.ollamaModel || 'qwen3:32b'})`;
-    btn.disabled = true; btn.textContent = `Generating ${themeCount} theme${themeCount === 1 ? '' : 's'}...`;
+    btn.disabled = true; btn.textContent = `Generating ${themeCount} theme${themeCount === 1 ? '' : 's'}…`;
     log(`Generating ${themeCount} ${eventType} ideation theme${themeCount === 1 ? '' : 's'} (${durationDays}-day sprint) via ${providerLabel}...`);
 
     const res = await window.api.ideationGenerate({ eventType, durationDays, themeCount, designPath });
@@ -3314,7 +4215,7 @@
     const theme = ideationThemes[idx];
 
     const btn = document.querySelector(`.ideation-regen-btn[data-idx="${idx}"]`);
-    if (btn) { btn.disabled = true; btn.textContent = 'Regenerating...'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Regenerating…'; }
     log(`Regenerating theme "${theme.theme_name}" with feedback...`);
 
     const res = await window.api.ideationRegenerate({ eventType, durationDays, theme, feedback });
@@ -3922,7 +4823,7 @@
       return;
     }
     box.innerHTML = banner + artReqDocs.map((d, i) => {
-      const when = new Date(d.modified).toLocaleString();
+      const when = fmtWhen(d.modified);
       const size = d.bytes < 1024 * 1024
         ? `${Math.round(d.bytes / 1024)} KB`
         : `${(d.bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -4175,7 +5076,7 @@
     $('#artreq-variation-count').value = variationCount;
 
     const btn = $('#artreq-generate-btn');
-    btn.disabled = true; btn.textContent = `Generating ${variationCount} variation${variationCount === 1 ? '' : 's'}...`;
+    btn.disabled = true; btn.textContent = `Generating ${variationCount} variation${variationCount === 1 ? '' : 's'}…`;
     log(`Generating ${variationCount} Art Requirement variation(s) for "${sourceLabel}"...`);
 
     const res = await window.api.artReqGenerate({
@@ -4239,7 +5140,7 @@
     const variation = artReqVariations[idx];
 
     const btn = document.querySelector(`.artreq-regen-btn[data-idx="${idx}"]`);
-    if (btn) { btn.disabled = true; btn.textContent = 'Regenerating...'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Regenerating…'; }
     log(`Regenerating Art Requirement variation "${variation.title}" with feedback...`);
 
     const res = await window.api.artReqRegenerate({ eventType, variation, variationIndex: idx, feedback });
@@ -4281,7 +5182,7 @@
     const refName = ideationThemes[ideationSelectedIndex].internal_reference_name;
 
     const btn = document.querySelector(`.artreq-select-btn[data-idx="${idx}"]`);
-    if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     log(`Saving Art Requirement variation "${variation.title}" as final...`);
 
     const res = await window.api.artReqSaveFinal({ eventType, refName, variation });
@@ -4315,16 +5216,16 @@
     endless_treasure: 'endless-treasure-view', chapter: 'chapter-view'
   };
   const STATUS_META = {
-    done:   { cls: 'sp-done',   label: 'Configured' },
-    todo:   { cls: 'sp-todo',   label: 'Needs configuring' },
-    extra:  { cls: 'sp-extra',  label: 'Configured (not in roadmap)' },
-    manual: { cls: 'sp-manual', label: 'Manual check' },
-    'n/a':  { cls: 'sp-na',     label: 'Not this sprint' }
+    done:   { cls: 'sp-done',   label: 'Configured', mark: '✓' },
+    todo:   { cls: 'sp-todo',   label: 'Needs configuring', mark: '▲' },
+    extra:  { cls: 'sp-extra',  label: 'Configured (not in roadmap)', mark: '+' },
+    manual: { cls: 'sp-manual', label: 'Manual check', mark: '?' },
+    'n/a':  { cls: 'sp-na',     label: 'Not this sprint', mark: '–' }
   };
 
   function fmtRange(a, b) {
     if (!a) return '—';
-    const d = (s) => s.slice(5).replace('-', '/');
+    const d = (s) => s.slice(0, 10);   // one date format app-wide: yyyy-mm-dd
     return b && b !== a ? `${d(a)} – ${d(b)}` : d(a);
   }
 
@@ -4333,12 +5234,17 @@
     const designPath = root ? await window.api.resolveDesignPath(root, cfg.activeWorkspace) : '';
     const res = await window.api.sprintBoard({ designPath, selectedSprint });
     if (!res.success) {
-      $('#sprint-summary').textContent = res.output;
-      $('#sprint-detail').innerHTML = '';
+      $('#sprint-summary').textContent = 'The sprint board could not be read.';
+      $('#sprint-detail').innerHTML = `<div class="stacked-card empty-state"><img class="mascot" src="art/empty-offline.webp" alt="" width="104" height="104"><div><p><strong>Can't reach the roadmap.</strong></p><p class="settings-hint">${escapeHtml((res.output || '').replace(/^./, ch => ch.toUpperCase()))}</p><p class="settings-hint">Check the branch path in Settings and that the backend can run, then reopen this view.</p></div></div>`;
       log(`Sprint board: ${res.output}`, 'console-log-error');
       return;
     }
     sprintData = res.data;
+    if (!sprintData || !(sprintData.sprints || []).length) {
+      $('#sprint-summary').textContent = 'No sprints in the roadmap yet.';
+      $('#sprint-detail').innerHTML = '<div class="stacked-card empty-state"><img class="mascot" src="art/empty-no-sprint.webp" alt="" width="104" height="104"><p>The roadmap has no sprint columns yet. Once the producer adds them, each sprint lists its events and the tabs left to configure.</p></div>';
+      return;
+    }
     renderSprintPicker();
     renderSprintDetail();
   }
@@ -4357,6 +5263,7 @@
 
   function renderSprintDetail() {
     const d = sprintData.detail, sp = d.sprint, el = $('#sprint-detail');
+    sprintWindow = sp; renderEventChip();
     if (sp.is_milestone) {
       el.innerHTML = `<div class="stacked-card">
         <h2 class="card-title">${escapeHtml(sp.name)}</h2>
@@ -4369,9 +5276,9 @@
     const ev = d.event_config;
     let evHtml;
     if (!ev) {
-      evHtml = `<p class="sp-drift">No event configured for this window in the active branch — the whole sprint is unstarted here.</p>`;
+      evHtml = `<p class="sp-drift"><strong>▲ Not started:</strong> No event configured for this window in the active branch.</p>`;
     } else if (!ev.exact) {
-      evHtml = `<p class="sp-drift">Configured as <strong>${escapeHtml(ev.alias)}</strong> ${escapeHtml(fmtRange(ev.start, ev.end))} — the roadmap plans ${escapeHtml(fmtRange(sp.start, sp.end))}. Dates disagree; worth checking which is right.</p>`;
+      evHtml = `<p class="sp-drift"><strong>▲ Dates differ:</strong> configured as <strong>${escapeHtml(ev.alias)}</strong> ${escapeHtml(fmtRange(ev.start, ev.end))} — the roadmap plans ${escapeHtml(fmtRange(sp.start, sp.end))}. Dates disagree; worth checking which is right.</p>`;
     } else {
       evHtml = `<p class="settings-hint">Configured as <strong>${escapeHtml(ev.alias)}</strong>, dates match the roadmap exactly.</p>`;
     }
@@ -4381,16 +5288,17 @@
       const m = STATUS_META[t.status] || STATUS_META['n/a'];
       const rows = (t.rows || []).slice(0, 3)
         .map(r => {
-          const meta = [r.start ? fmtRange(r.start, r.end) : '', r.switch || ''].filter(Boolean).join(' · ');
-          return `<div class="sp-row">${escapeHtml(r.name || '(unnamed)')}${meta ? ` <span class="feedback-when">${escapeHtml(meta)}</span>` : ''}</div>`;
+          const sw = r.switch === undefined || r.switch === null || r.switch === '' ? '' : (/^true$/i.test(String(r.switch)) ? 'On' : /^false$/i.test(String(r.switch)) ? 'Off' : String(r.switch));
+          const meta = [r.start ? fmtRange(r.start, r.end) : '', sw].filter(Boolean).join(' · ');
+          return `<div class="sp-row"><span class="sp-row-name" title="${escapeHtml(r.name || '')}">${escapeHtml(r.name || '(unnamed)')}</span>${meta ? ` <span class="feedback-when">${escapeHtml(meta)}</span>` : ''}</div>`;
         }).join('');
-      return `<div class="sp-card ${m.cls}">
+      return `<div class="sp-card ${m.cls}" data-view="${SPRINT_TAB_VIEW[t.tab] || ''}">
         <div class="sp-card-head">
           <span class="sp-dot" aria-hidden="true"></span>
           <strong>${escapeHtml(t.label)}</strong>
-          <button class="secondary-btn small sp-go" data-view="${SPRINT_TAB_VIEW[t.tab]}">Open</button>
+          <button class="secondary-btn small sp-go" data-view="${SPRINT_TAB_VIEW[t.tab]}" aria-label="${t.status === 'todo' ? 'Configure' : 'View'} ${escapeHtml(t.label)}">${t.status === 'todo' ? 'Configure' : 'View'}</button>
         </div>
-        <div class="sp-status">${escapeHtml(m.label)}${t.count ? ` · ${t.count} row${t.count === 1 ? '' : 's'}` : ''}</div>
+        <div class="sp-status"><span class="sp-mark" aria-hidden="true">${m.mark}</span> ${escapeHtml(m.label)}${t.count ? ` · ${t.count} row${t.count === 1 ? '' : 's'}` : ''}</div>
         ${rows}
       </div>`;
     }).join('');
@@ -4417,6 +5325,10 @@
     $$('.sp-go').forEach(b => b.addEventListener('click', () => {
       if (b.dataset.view) navigateTo(b.dataset.view);
     }));
+    // The whole card opens its tab, not just the button.
+    $$('.sp-card[data-view]').forEach(c => c.addEventListener('click', e => {
+      if (c.dataset.view && !e.target.closest('button')) navigateTo(c.dataset.view);
+    }));
     const evName = ev ? String(ev.alias).replace(/活动$/, '') : '';
     if (evName !== clEvent) { clEvent = evName; $('#cl-event').value = evName; $('#cl-result').innerHTML = ''; }
   }
@@ -4432,7 +5344,7 @@
     if (!root) { toast('Branch path not set.', 'error'); return; }
     const designPath = await window.api.resolveDesignPath(root, cfg.activeWorkspace);
     const btn = $('#cl-run-btn'), out = $('#cl-result');
-    btn.disabled = true; btn.textContent = 'Checking...';
+    btn.disabled = true; btn.textContent = 'Checking…';
     const res = await window.api.checklistRun({ designPath, event });
     btn.disabled = false; btn.textContent = 'Check';
     let r = null;
@@ -4477,6 +5389,8 @@
   // line is how you end up translating half of it without noticing.
   function locAutoGrow(el) {
     if (!el) return;
+    // Hidden (view not shown): scrollHeight is 0, so wait for the view to open.
+    if (!el.offsetParent) { el.style.height = ''; return; }
     el.style.height = 'auto';
     el.style.height = Math.min(el.scrollHeight + 2, 260) + 'px';
   }
@@ -4671,7 +5585,7 @@
 
     host.querySelector('[data-loc-xlsx]').addEventListener('click', async (evt) => {
       const btn = evt.currentTarget;
-      btn.disabled = true; btn.textContent = 'Exporting...';
+      btn.disabled = true; btn.textContent = 'Exporting…';
       const stamp = new Date().toISOString().slice(0, 10);
       const res = await window.api.locExportXlsx({
         rows: locResult.rows,
@@ -4705,7 +5619,7 @@
     if (!strings.length) { toast('Paste at least one English string first.', 'error'); return; }
 
     const btn = $('#loc-brief-btn');
-    btn.disabled = true; btn.textContent = 'Building...';
+    btn.disabled = true; btn.textContent = 'Building…';
     const res = await window.api.locBrief({ strings, languages: selectedLocLangs() });
     btn.disabled = false; btn.textContent = 'Copy brief for Claude';
 
@@ -4832,14 +5746,14 @@
   }
 
   // Live progress from the backend. Without it a large batch shows
-  // "Translating..." and nothing else, and slow is indistinguishable from hung.
+  // "Translating…" and nothing else, and slow is indistinguishable from hung.
   window.api.onLocProgress((p) => {
     const btn = $('#loc-translate-btn');
     if (!btn.disabled) return;                 // a stale line after we finished
     if (p.stage === 'generating' && p.total > 1) {
-      btn.textContent = `Translating ${p.done}/${p.total}...`;
+      btn.textContent = `Translating ${p.done}/${p.total}…`;
     } else {
-      btn.textContent = 'Translating...';
+      btn.textContent = 'Translating…';
     }
     $('#loc-memory-note').textContent = p.detail || '';
   });
@@ -4854,7 +5768,7 @@
     if (!res.success || !res.found) return;
     const rows = (res.result.rows || []).length;
     if (!rows) return;
-    const when = new Date(res.mtime).toLocaleString();
+    const when = fmtWhen(res.mtime);
     const host = $('#loc-results');
     if (host.querySelector('.loc-recover')) return;
     host.insertAdjacentHTML('afterbegin',
@@ -4884,7 +5798,7 @@
     // picker, so switching workspace for unrelated work cannot change what this
     // panel considers already-approved.
     const btn = $('#loc-translate-btn');
-    btn.disabled = true; btn.textContent = 'Translating...';
+    btn.disabled = true; btn.textContent = 'Translating…';
     const res = await window.api.locTranslate({
       strings, languages: selectedLocLangs(),
     });
@@ -4948,9 +5862,10 @@
     $('#comfy-url-input').value = cfg.comfyUrl || '';
     $('#ollama-base-url-input').value = cfg.ollamaBaseUrl || '';
     $('#ollama-model-input').value = cfg.ollamaModel || 'qwen3:32b';
+    applyPrefs();
     $('#author-name-input').value = cfg.authorName || '';
     $('#author-id-display').textContent = cfg.authorId || '';
-    draftAvatarColor = cfg.avatarColor || '';
+    draftAvatarColor = swatchOf(cfg.avatarColor || '');
     draftAvatarImage = cfg.avatarImage || '';
     renderProfileEditor();
     renderLocLangPicker();
@@ -4960,12 +5875,29 @@
     populateBranchWorkspaceSelects();
     renderBranchPathRows();
     buildChecklist();
+    refreshBackups();
     await refreshContext();
     await refreshSettingsResolvedPath();
+    restoreEventInputs();
     await loadEventTypes();
-    updateTimesPreview();
 
+    // Mirrored read-only fields say where they come from.
+    ['decoshop-event-id-display', 'streak-event-id-display', 'streak-start-date-display', 'streak-duration-display',
+     'weeklygift-event-id-display', 'weeklygift-start-date-display', 'weeklygift-duration-display'].forEach(id => {
+      const f = $('#' + id);
+      if (!f) return;
+      f.title = 'Copied from the Event Pipeline; change it there.';
+      const a = Object.assign(document.createElement('button'), { type: 'button', className: 'src-hint', textContent: 'from Event Pipeline ›' });
+      a.dataset.goto = 'main-events-view';
+      f.after(a);
+    });
+    // Every rail item has a tooltip (the icon rail shows no text).
+    $$('.menu-btn').forEach(b => { if (!b.title) b.title = b.textContent.trim(); });
+    // Rail tooltips name the Alt shortcut too.
+    ALT_VIEWS.forEach((v, n) => { const b = $(`.menu-btn[data-view="${v}"]`); if (b) b.title = `${b.title} (Alt+${n + 1})`; });
     navigateTo('sprint-view');
+    fitRail();
+    renderEventChip();
     log('Tool initialized. Waiting for input...');
   }
 

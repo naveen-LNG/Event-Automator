@@ -1128,7 +1128,8 @@ def main():
                "totals": dict(totals), "n_conflicts": len(conflicts), "conflicts_by_kind": dict(Counter(c[2] for c in conflicts)),
                "n_collisions": len(suggest), "n_lint": len(lint), "new_files": new_files, "text_results": text_results,
                "auto_id_notes": notes, "applied": False, "verify_problems": None, "state_updated": False,
-               "out_dir": out_dir, "report_path": os.path.join(out_dir, "report.md")}
+               "out_dir": out_dir, "report_path": os.path.join(out_dir, "report.md"),
+               "workbooks": sorted(plans)}  # trunk-workspace-relative files an apply writes
     if conflicts:
         with open(os.path.join(out_dir, "conflicts.csv"), "w", encoding="utf-8-sig", newline="") as f:
             w = csv.writer(f); w.writerow(["xlsx", "sheet", "kind", "key", "detail"]); w.writerows(conflicts)

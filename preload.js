@@ -9,6 +9,10 @@ contextBridge.exposeInMainWorld('api', {
   resolveDesignPath: (branchRoot, workspace) => ipcRenderer.invoke('path:resolveDesign', { branchRoot, workspace }),
 
   runStep: (params) => ipcRenderer.invoke('pipeline:runStep', params),
+  pipelineBackups: (params) => ipcRenderer.invoke('pipeline:backups', params),
+  nextEventId: (params) => ipcRenderer.invoke('events:nextId', params),
+  setTheme: (t) => ipcRenderer.invoke('ui:setTheme', t),
+  claudeExtension: () => ipcRenderer.invoke('ui:claudeExtension'),
   onLogLine: (cb) => ipcRenderer.on('pipeline:log-line', (evt, line) => cb(line)),
   onUpdateProgress: (cb) => ipcRenderer.on('update:progress', (evt, p) => cb(p)),
 
@@ -23,6 +27,10 @@ contextBridge.exposeInMainWorld('api', {
   eventPacksInfo: (params) => ipcRenderer.invoke('eventpacks:info', params),
   eventPacksRun: (params) => ipcRenderer.invoke('eventpacks:run', params),
   auditRun: (params) => ipcRenderer.invoke('audit:run', params),
+  wsStatus: (params) => ipcRenderer.invoke('ws:status', params),
+  svnLock: (params) => ipcRenderer.invoke('ws:svnLock', params),
+  svnCommitDialog: (params) => ipcRenderer.invoke('ws:svnCommitDialog', params),
+  svnDiffDialog: (params) => ipcRenderer.invoke('ws:svnDiffDialog', params),
   checklistRun: (params) => ipcRenderer.invoke('checklist:run', params),
   popcornRun: (params) => ipcRenderer.invoke('popcorn:run', params),
   decoShopCommit: (params) => ipcRenderer.invoke('decoshop:commit', params),

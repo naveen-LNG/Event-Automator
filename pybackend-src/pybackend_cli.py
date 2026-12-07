@@ -190,6 +190,15 @@ def main():
     elif script == "design_lint":
         import design_lint
         design_lint.main()
+    elif script == "ws_status":
+        import ws_status
+        ws_status.main()
+    elif script == "dry_run":
+        import dry_run
+        dry_run.main()
+    elif script == "next_event_id":
+        import branch_ids
+        branch_ids.next_event_id_main()
     else:
         print(f"Unknown script: {script}")
         sys.exit(1)

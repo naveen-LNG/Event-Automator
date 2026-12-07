@@ -2,42 +2,18 @@
 //
 // Contract: this file never touches app state, never calls window.api, and
 // never changes any element app.js reads or writes. It only:
-//   1. floats decorative card-suit glyphs behind the UI (an aria-hidden layer),
-//   2. renders an XP-style "quest progress" bar for the Main Events pipeline,
+//   1. renders an XP-style "quest progress" bar for the Main Events pipeline,
 //      derived by observing the .status-* classes app.js already sets,
-//   3. lets the docked console be pinned open with a click on its title, and
+//   2. opens the docked console from its Log button or Ctrl+`, and
 //      auto-lights it while any pipeline step is running.
 // If anything here throws, the app is unaffected — every entry point is wrapped.
 (() => {
   'use strict';
-  const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
   const safe = (fn) => { try { fn(); } catch (e) { console.warn('[ui-fx]', e); } };
 
-  // ---- 1. drifting suit glyphs -------------------------------------------
-  safe(() => {
-    if (reduceMotion) return;
-    const layer = document.createElement('div');
-    layer.className = 'fx-suits';
-    layer.setAttribute('aria-hidden', 'true');
-    const suits = ['♠', '♥', '♦', '♣'];
-    for (let i = 0; i < 16; i++) {
-      const s = document.createElement('span');
-      s.className = 'fx-suit';
-      s.textContent = suits[i % 4];
-      // Spread across the width; vary size, speed and phase so it never loops visibly.
-      s.style.left = (3 + Math.random() * 94).toFixed(1) + '%';
-      s.style.fontSize = (12 + Math.random() * 26).toFixed(0) + 'px';
-      s.style.animationDuration = (26 + Math.random() * 30).toFixed(1) + 's';
-      s.style.animationDelay = (-Math.random() * 40).toFixed(1) + 's';
-      s.style.setProperty('--fx-drift', ((Math.random() - 0.5) * 120).toFixed(0) + 'px');
-      layer.appendChild(s);
-    }
-    document.body.appendChild(layer);
-  });
-
-  // ---- 2. quest progress bar for the pipeline checklist -------------------
+  // ---- 1. quest progress bar for the pipeline checklist -------------------
   safe(() => {
     const list = $('#checklist-container');
     if (!list) return;
@@ -50,7 +26,7 @@
     wrap.setAttribute('aria-hidden', 'true');
     wrap.innerHTML =
       '<div class="quest-progress-head">' +
-        '<span class="quest-progress-label">Quest progress</span>' +
+        '<span class="quest-progress-label">Pipeline progress</span>' +
         '<span class="quest-progress-count">0 / 0</span>' +
       '</div>' +
       '<div class="quest-progress-track"><div class="quest-progress-fill"></div><div class="quest-progress-ticks"></div></div>';
@@ -89,16 +65,14 @@
     schedule();
   });
 
-  // ---- 3. console pin ------------------------------------------------------
+  // ---- 2. console toggle: button, Ctrl+`, Clear ---------------------------
   safe(() => {
     const section = $('.console-section');
-    const title = $('.console-title', section || document);
-    if (!section || !title) return;
-    title.setAttribute('role', 'button');
-    title.setAttribute('tabindex', '0');
-    title.title = 'Click to pin the log open';
-    const toggle = () => section.classList.toggle('console-pinned');
-    title.addEventListener('click', toggle);
-    title.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+    const btn = $('#console-toggle');
+    if (!section || !btn) return;
+    const toggle = () => btn.setAttribute('aria-expanded', String(section.classList.toggle('console-pinned')));
+    btn.addEventListener('click', toggle);
+    document.addEventListener('keydown', (e) => { if (e.ctrlKey && e.key === '`') { e.preventDefault(); toggle(); } });
+    $('#console-clear-btn').addEventListener('click', () => { $('#console-scrollview').textContent = ''; });
   });
 })();

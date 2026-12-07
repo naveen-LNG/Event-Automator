@@ -17,13 +17,14 @@ merged.
 import json
 import os
 import re
+import sys
 
 import openpyxl
 
 ENV = "EA_ALL_DESIGN_DIRS"
 _active = None          # normalised path of the design folder being edited (excluded from scans)
 _cache = {}             # (path, mtime, sheet, header) -> [values]
-_log = print
+_log = lambda m: print(m, file=sys.stderr)      # stdout of most callers is JSON
 
 
 def set_logger(fn):
@@ -183,6 +184,52 @@ def foreign_max_suffix(xlsx, sheet, col, pattern, header=None):
     return best
 
 
+def next_event_id(design, start_date=None):
+    """Next free events.xlsx events ID (yyyymmNN) here and in every other branch/workspace.
+    start_date 'yyyy-mm-dd' picks the month; without it, the month of the highest ID."""
+    set_active(design)
+    p = os.path.join(design, "events.xlsx")
+    header = None
+    local = []
+    if os.path.isfile(p):
+        wb = openpyxl.load_workbook(p, read_only=True, data_only=True)
+        try:
+            ws = wb["events"]
+            rows = ws.iter_rows(values_only=True)
+            header = _header((next(rows, None) or (None,))[0])
+            local = [n for n in (to_int(r[0]) for r in rows if r) if n is not None]
+        finally:
+            wb.close()
+    ids = [("this workspace", n) for n in local] + foreign_ints("events.xlsx", "events", 1, header)
+    ids = [(lab, n) for lab, n in ids if 10 ** 7 <= n < 10 ** 8 and 1 <= n // 100 % 100 <= 12]   # yyyymmNN only
+    if start_date:
+        m = re.fullmatch(r"(\d{4})-(\d{2})-\d{2}", start_date.strip())
+        if not m:
+            raise ValueError(f"start date must be yyyy-mm-dd: {start_date}")
+        month = int(m.group(1) + m.group(2))
+    elif ids:
+        month = max(n for _, n in ids) // 100
+    else:
+        raise ValueError("no events IDs found and no start date given")
+    same = [(lab, n) for lab, n in ids if n // 100 == month]
+    top = max(same, key=lambda t: t[1]) if same else (None, None)
+    nxt = (top[1] + 1) if top[1] else month * 100 + 1
+    if nxt % 100 == 0:
+        raise ValueError(f"month {month} already has 99 events")
+    return {"next_id": str(nxt), "month": str(month), "highest": str(top[1]) if top[1] else None,
+            "highest_in": top[0], "used": sorted({str(n) for _, n in same})}
+
+
+def next_event_id_main():
+    """CLI: next_event_id <design dir> [yyyy-mm-dd] -> JSON {success, next_id, ...}."""
+    sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        res = {"success": True, **next_event_id(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None)}
+    except Exception as e:
+        res = {"success": False, "error": str(e)}
+    print(json.dumps(res, ensure_ascii=False))
+
+
 def _selfcheck():
     import shutil
     import tempfile
@@ -218,6 +265,23 @@ def _selfcheck():
         assert "Feature / WorkSpcae_NE" in logs[0] and "106" in logs[0]
         os.environ[ENV] = ""
         assert design_dirs() == {} and bump(7, "item.xlsx", "item") == 7          # no env = old behaviour
+
+        def events(d, ids):
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "events"
+            ws.append(["活动ID\nyyyymmNN", "Alias"])
+            for i in ids:
+                ws.append([i, "x"])
+            wb.save(os.path.join(d, "events.xlsx"))
+        events(mine, ["// 下方为正常双周活动", "10000001", "20261201", 20261101])
+        events(feat, ["//20261202", 20270101])
+        os.environ[ENV] = json.dumps({"Mine": mine, "Feature / WorkSpcae_NE": feat})
+        assert next_event_id(mine, "2026-12-15")["next_id"] == "20261203"           # commented foreign row counts
+        assert next_event_id(mine, "2026-12-15")["highest_in"] == "Feature / WorkSpcae_NE"
+        assert next_event_id(mine, "2027-02-01")["next_id"] == "20270201"
+        assert next_event_id(mine)["next_id"] == "20270102"                          # month of the highest ID
+        os.environ[ENV] = ""
         print("branch_ids selfcheck OK")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

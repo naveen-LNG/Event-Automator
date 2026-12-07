@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -292,6 +292,7 @@ function branchRootProblem(branchRoot) {
 // ---- Window ----
 
 function createWindow() {
+  nativeTheme.themeSource = ['light', 'system'].includes(loadConfig().theme) ? loadConfig().theme : 'dark';   // title bar matches the app theme
   const win = new BrowserWindow({
     width: 1300,
     height: 860,
@@ -301,7 +302,8 @@ function createWindow() {
     icon: path.join(__dirname, 'build', 'icon.png'),
     // Painted before the renderer's first frame — must match --void in
     // style.css or launch flashes the old blue theme for a beat.
-    backgroundColor: '#04050c',
+    backgroundColor: loadConfig().theme === 'light' ? '#e8e1d3' : '#04050c',
+    autoHideMenuBar: true,   // Alt shows it
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -431,6 +433,8 @@ function claudeExtensionConfigured() {
   } catch (e) { return false; }
 }
 
+ipcMain.handle('ui:claudeExtension', () => claudeExtensionConfigured());
+
 async function warnIfClaudeExtensionMissing(win) {
   if (claudeExtensionConfigured() || loadConfig().hideMcpbWarning) return;
   const { response } = await dialog.showMessageBox(win, {
@@ -476,6 +480,11 @@ ipcMain.handle('config:get', () => {
 });
 
 ipcMain.handle('config:save', (evt, partial) => saveConfig(partial));
+// Title bar follows the app theme.
+ipcMain.handle('ui:setTheme', (evt, t) => {
+  nativeTheme.themeSource = ['light', 'dark', 'system'].includes(t) ? t : 'dark';
+  BrowserWindow.fromWebContents(evt.sender)?.setBackgroundColor(t === 'light' ? '#e8e1d3' : '#04050c');
+});
 
 ipcMain.handle('dialog:browseFolder', async (evt, startPath) => {
   const win = BrowserWindow.getFocusedWindow();
@@ -628,41 +637,79 @@ ipcMain.handle('pipeline:runStep', async (evt, params) => {
   });
 });
 
+// Read-only: per step index, whether Undo has a backup to restore. The undo log is per branch
+// (not per event or workspace), so it reflects the last pipeline run in this branch.
+ipcMain.handle('pipeline:backups', async (evt, { branchRoot }) => {
+  const problem = branchRootProblem(branchRoot);
+  if (problem) return { success: false, error: problem, steps: {} };
+  return pipelineBackups(resolveLogDir(branchRoot), path.join(branchRoot, 'develop', 'protocol'));
+});
+
 // ---- IPC: Minigames / BattlePass / Holiday BP sub-tools (unchanged Python scripts) ----
 
 function tempJsonFile(prefix) {
   return path.join(app.getPath('temp'), `${prefix}_${Date.now()}.json`);
 }
 
+// Design workbooks each writer saves, for the tab's Excel-open / svn-lock pre-flight.
+const WRITER_WORKBOOKS = {
+  update_minigames: ['mini_mgr.xlsx'],
+  update_bp: ['battle_pass.xlsx', 'item.xlsx'],
+  update_hbp: ['festivals_bp.xlsx', 'item.xlsx', 'store.xlsx'],
+  update_decoration_shop: ['icon.xlsx', 'item.xlsx', 'asset_ref.xlsx', 'card.xlsx', 'skin_shop.xlsx'],
+  update_robot_pvp: ['robot.xlsx'],   // plus Robot_Calc.xlsx, outside the design folder
+  update_resident_task: ['resident_task.xlsx'],
+  update_weekly_gift: ['store.xlsx'],
+  update_full_screen_gift: ['store.xlsx'],
+  update_endless_treasure: ['endless_treasure.xlsx'],
+  trivia_challenge_cycle: ['localization_quiz.xlsx', 'answer_challenge.xlsx'],
+  event_packs: ['store.xlsx', 'condition.xlsx', 'ui_dec.xlsx'],
+  popcorn: ['const.xlsx', 'store.xlsx'],
+  // chapter_core._STEP_WORKBOOKS
+  chapter: { reward: ['chest.xlsx', 'item.xlsx', 'notification.xlsx', 'store.xlsx'], asset: ['asset_ref.xlsx', 'icon.xlsx', 'pve_chapter.xlsx'], map: ['pve_chapter.xlsx'] }
+};
+
+// dry_run.py: the writer runs on a temp copy; returns {success, changes, warnings, workbooks, log, error?}.
+async function dryRunPython(args) {
+  const res = await runPython('dry_run', args);
+  try { return JSON.parse(res.stdout.trim().split(/\r?\n/).pop()); }
+  catch (e) { return { success: false, changes: [], warnings: [], workbooks: [], error: res.output || e.message }; }
+}
+
+// Payload writers: dryRun previews the cell changes, otherwise writes as before (+ workbooks).
+function payloadWriter(scriptId, prefix) {
+  return async (evt, { designPath, payload, dryRun }) => {
+    const tmp = tempJsonFile(prefix);
+    fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
+    if (dryRun) return dryRunPython([scriptId, designPath, tmp]);
+    return { ...(await runPython(scriptId, [designPath, tmp])), workbooks: WRITER_WORKBOOKS[scriptId] };
+  };
+}
+
+// Read-only: next free events.xlsx event ID (yyyymmNN) across every branch x workspace.
+ipcMain.handle('events:nextId', async (evt, { designPath, startDate }) => {
+  if (!designDirOk(designPath)) return { success: false, error: 'Design folder not found.' };
+  const res = await runPython('next_event_id', [designPath, startDate || '']);
+  try { return JSON.parse(res.stdout); } catch (e) { return { success: false, error: res.output || e.message }; }
+});
+
 ipcMain.handle('minigames:get', async (evt, { designPath }) => {
   return runPython('get_minigames_info', [designPath]);
 });
 
-ipcMain.handle('minigames:commit', async (evt, { designPath, payload }) => {
-  const tmp = tempJsonFile('minigames_payload');
-  fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
-  return runPython('update_minigames', [designPath, tmp]);
-});
+ipcMain.handle('minigames:commit', payloadWriter('update_minigames', 'minigames_payload'));
 
 ipcMain.handle('bp:get', async (evt, { designPath }) => {
   return runPython('get_bp_info', [designPath]);
 });
 
-ipcMain.handle('bp:commit', async (evt, { designPath, payload }) => {
-  const tmp = tempJsonFile('bp_payload');
-  fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
-  return runPython('update_bp', [designPath, tmp]);
-});
+ipcMain.handle('bp:commit', payloadWriter('update_bp', 'bp_payload'));
 
 ipcMain.handle('hbp:get', async (evt, { designPath }) => {
   return runPython('get_hbp_info', [designPath]);
 });
 
-ipcMain.handle('hbp:commit', async (evt, { designPath, payload }) => {
-  const tmp = tempJsonFile('hbp_payload');
-  fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
-  return runPython('update_hbp', [designPath, tmp]);
-});
+ipcMain.handle('hbp:commit', payloadWriter('update_hbp', 'hbp_payload'));
 
 // Album (card) collection cycle. args: weeks / event starts (yyyy-mm-dd x4) are optional
 // overrides; run without apply is the dry run (all edits in memory, nothing saved).
@@ -680,7 +727,9 @@ ipcMain.handle('album:get', async (evt, { designPath, weeks, eventStarts }) => {
 ipcMain.handle('album:run', async (evt, { designPath, calcPath, weeks, eventStarts, apply }) => {
   const args = [designPath, calcPath, ...albumArgs({ weeks, eventStarts })];
   if (apply) args.push('--apply');
-  return runPython('update_card_collection', args);
+  const res = await runPython('update_card_collection', args);
+  try { res.workbooks = Object.keys(JSON.parse(res.stdout).books || {}); } catch (e) { res.workbooks = []; }
+  return res;
 });
 
 // Event Packs: info lists events + A/B/C/D slots; run without apply is the dry run.
@@ -696,7 +745,7 @@ ipcMain.handle('eventpacks:run', async (evt, { designPath, target, source, lette
   if (days) args.push('--days', days);
   if (ranges) args.push('--ranges', ranges);
   if (apply) args.push('--apply');
-  return runPython('event_packs', args);
+  return { ...(await runPython('event_packs', args)), workbooks: WRITER_WORKBOOKS.event_packs };
 });
 
 // Clone audit (read-only): per executed step, rows written vs its undo backup, plus leftover flags.
@@ -723,52 +772,28 @@ ipcMain.handle('popcorn:run', async (evt, { designPath, info, label, card, frame
   if (info) return runPython('event_sales', ['popcorn-info', '--design', designPath]);
   const args = ['popcorn', '--design', designPath, '--label', label, '--card', String(card), '--frame', String(frame)];
   if (apply) args.push('--apply', '--backup-dir', path.join(os.tmpdir(), 'EventAutomator_backups', 'popcorn_' + Date.now()));
-  return runPython('event_sales', args);
+  return { ...(await runPython('event_sales', args)), workbooks: WRITER_WORKBOOKS.popcorn };
 });
 
-ipcMain.handle('decoshop:commit', async (evt, { designPath, payload }) => {
-  const tmp = tempJsonFile('decoshop_payload');
-  fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
-  return runPython('update_decoration_shop', [designPath, tmp]);
-});
+ipcMain.handle('decoshop:commit', payloadWriter('update_decoration_shop', 'decoshop_payload'));
 
-ipcMain.handle('robotpvp:commit', async (evt, { designPath, payload }) => {
-  const tmp = tempJsonFile('robotpvp_payload');
-  fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
-  return runPython('update_robot_pvp', [designPath, tmp]);
-});
+ipcMain.handle('robotpvp:commit', payloadWriter('update_robot_pvp', 'robotpvp_payload'));
 
-ipcMain.handle('residenttask:commit', async (evt, { designPath, payload }) => {
-  const tmp = tempJsonFile('residenttask_payload');
-  fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
-  return runPython('update_resident_task', [designPath, tmp]);
-});
+ipcMain.handle('residenttask:commit', payloadWriter('update_resident_task', 'residenttask_payload'));
 
-ipcMain.handle('weeklygift:commit', async (evt, { designPath, payload }) => {
-  const tmp = tempJsonFile('weeklygift_payload');
-  fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
-  return runPython('update_weekly_gift', [designPath, tmp]);
-});
+ipcMain.handle('weeklygift:commit', payloadWriter('update_weekly_gift', 'weeklygift_payload'));
 
 ipcMain.handle('fullscreengift:get', async (evt, { designPath }) => {
   return runPython('get_full_screen_gift_info', [designPath]);
 });
 
-ipcMain.handle('fullscreengift:commit', async (evt, { designPath, payload }) => {
-  const tmp = tempJsonFile('fullscreengift_payload');
-  fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
-  return runPython('update_full_screen_gift', [designPath, tmp]);
-});
+ipcMain.handle('fullscreengift:commit', payloadWriter('update_full_screen_gift', 'fullscreengift_payload'));
 
 ipcMain.handle('endlesstreasure:get', async (evt, { designPath }) => {
   return runPython('get_endless_treasure_info', [designPath]);
 });
 
-ipcMain.handle('endlesstreasure:commit', async (evt, { designPath, payload }) => {
-  const tmp = tempJsonFile('endlesstreasure_payload');
-  fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
-  return runPython('update_endless_treasure', [designPath, tmp]);
-});
+ipcMain.handle('endlesstreasure:commit', payloadWriter('update_endless_treasure', 'endlesstreasure_payload'));
 
 // ---- IPC: Trivia Challenge (答题挑战) quiz cycle refresh ----
 
@@ -794,9 +819,10 @@ ipcMain.handle('trivia:get', async (evt, { branchRoot, workspace, questionsSourc
   return runPython('get_trivia_challenge_info', [branchRoot, workspace, JSON.stringify(allQuizDesignDirs()), questionsSource || '']);
 });
 
-ipcMain.handle('trivia:run', async (evt, { branchRoot, workspace, questionsSource }) => {
+ipcMain.handle('trivia:run', async (evt, { branchRoot, workspace, questionsSource, dryRun }) => {
   const problem = branchRootProblem(branchRoot);
   if (problem) return { success: false, code: 1, output: problem };
+  if (dryRun) return dryRunPython(['trivia_challenge_cycle', branchRoot, workspace, JSON.stringify(allQuizDesignDirs()), questionsSource || '']);
   const logDir = resolveLogDir(branchRoot);
   fs.mkdirSync(logDir, { recursive: true });
 
@@ -808,7 +834,7 @@ ipcMain.handle('trivia:run', async (evt, { branchRoot, workspace, questionsSourc
 
     proc.stdout.on('data', (d) => { output += d.toString(); evt.sender.send('pipeline:log-line', d.toString()); });
     proc.stderr.on('data', (d) => { output += d.toString(); evt.sender.send('pipeline:log-line', d.toString()); });
-    proc.on('close', (code) => resolve({ success: code === 0, code, output }));
+    proc.on('close', (code) => resolve({ success: code === 0, code, output, workbooks: WRITER_WORKBOOKS.trivia_challenge_cycle }));
     proc.on('error', (err) => resolve({ success: false, code: 1, output: `Failed to launch Python: ${err.message}` }));
   });
 });
@@ -905,7 +931,7 @@ ipcMain.handle('xlsxmerge:run', async (evt, p) => {
       let summary = null;
       try { summary = JSON.parse(readIf('summary.json') || 'null'); } catch (e) { summary = null; }
       resolve({
-        success: code === 0, code, output, outDir, summary,
+        success: code === 0, code, output, outDir, summary, workbooks: (summary && summary.workbooks) || [],
         report: readIf('report.md'),
         conflicts: parseCsv(readIf('conflicts.csv')),
         suggest: parseCsv(readIf('remap_suggest.csv')),
@@ -932,6 +958,52 @@ ipcMain.handle('lint:run', async (evt, { branchRoot, workspace, scope, event, sr
   }
 });
 
+// Status strip + commit checklist: local svn only, never commits by itself.
+function designDirOk(designPath) {
+  return designPath && fs.existsSync(designPath) && fs.statSync(designPath).isDirectory();
+}
+
+ipcMain.handle('ws:status', async (evt, { designPath, workbooks }) => {
+  if (!designDirOk(designPath)) return { success: false, output: 'Design folder not found.' };
+  const extra = Array.isArray(workbooks) ? ['--workbooks', workbooks.map(w => path.basename(String(w))).join(',')] : [];
+  const res = await runPython('ws_status', [designPath, ...extra]);
+  try {
+    return { success: true, ...JSON.parse(res.stdout) };
+  } catch (e) {
+    return { success: false, output: res.output || e.message };
+  }
+});
+
+ipcMain.handle('ws:svnLock', async (evt, { designPath, files }) => {
+  if (!designDirOk(designPath) || !Array.isArray(files) || !files.length) return { success: false, output: 'Nothing to lock.' };
+  const targets = files.map((f) => path.join(designPath, path.basename(f)));
+  return new Promise((resolve) => {
+    execFile('svn', ['lock', ...targets], { timeout: 120000 }, (error, stdout, stderr) =>
+      resolve({ success: !error, output: (stdout + '\n' + stderr).trim() }));
+  });
+});
+
+// Opens the TortoiseSVN commit window; the user reviews and commits there.
+ipcMain.handle('ws:svnCommitDialog', async (evt, { designPath }) => {
+  if (!designDirOk(designPath)) return { success: false, output: 'Design folder not found.' };
+  const exe = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'TortoiseSVN', 'bin', 'Tortoise' + 'Proc.exe');
+  if (!fs.existsSync(exe)) return { success: false, output: 'TortoiseSVN is not installed.' };
+  spawn(exe, ['/command:commit', '/path:' + designPath], { detached: true, stdio: 'ignore' }).unref();
+  return { success: true };
+});
+
+// Opens TortoiseSVN's diff for one changed file; the path must stay inside the design folder.
+ipcMain.handle('ws:svnDiffDialog', async (evt, { designPath, file }) => {
+  if (!designDirOk(designPath)) return { success: false, output: 'Design folder not found.' };
+  const target = path.resolve(designPath, String(file || ''));
+  if (!target.toLowerCase().startsWith(path.resolve(designPath).toLowerCase() + path.sep) || !fs.existsSync(target))
+    return { success: false, output: 'That file is not in this workspace.' };
+  const exe = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'TortoiseSVN', 'bin', 'Tortoise' + 'Proc.exe');
+  if (!fs.existsSync(exe)) return { success: false, output: 'TortoiseSVN is not installed.' };
+  spawn(exe, ['/command:diff', '/path:' + target], { detached: true, stdio: 'ignore' }).unref();
+  return { success: true };
+});
+
 ipcMain.handle('xlsxmerge:reveal', async (evt, { outDir }) => {
   const inside = outDir && path.resolve(outDir).toLowerCase().startsWith(XLSX_MERGE_DATA_DIR.toLowerCase());
   if (!inside || !fs.existsSync(outDir)) return { success: false, output: 'That is not a merge report folder.' };
@@ -947,8 +1019,12 @@ ipcMain.handle('chapter:get', async (evt, { designPath }) => {
 
 // Streamed rather than buffered: copying dynamic_map_NNNNN can take a while and
 // a silent progress pane reads as a hang.
-ipcMain.handle('chapter:run', async (evt, { branchRoot, payload }) => {
+ipcMain.handle('chapter:run', async (evt, { branchRoot, payload, dryRun }) => {
   const tmp = tempJsonFile('chapter_payload');
+  if (dryRun) {   // workbook steps on a scratch copy; nothing in the branch is written
+    fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
+    return dryRunPython(['update_chapter', branchRoot, tmp]);
+  }
   // The backend cannot work out its own version: in an installed app
   // package.json only exists inside app.asar, so nothing next to
   // resources\pybackend says which build this is. It has to be told.
@@ -963,7 +1039,8 @@ ipcMain.handle('chapter:run', async (evt, { branchRoot, payload }) => {
     const proc = spawn(PYTHON_EXE, [PYBACKEND_SCRIPT, 'update_chapter', branchRoot, tmp], { cwd: PYBACKEND_CWD });
     proc.stdout.on('data', (d) => { output += d.toString(); evt.sender.send('pipeline:log-line', d.toString()); });
     proc.stderr.on('data', (d) => { output += d.toString(); evt.sender.send('pipeline:log-line', d.toString()); });
-    proc.on('close', (code) => resolve({ success: code === 0, code, output }));
+    const workbooks = [...new Set((payload.steps || []).flatMap(st => WRITER_WORKBOOKS.chapter[st] || []))];
+    proc.on('close', (code) => resolve({ success: code === 0, code, output, workbooks }));
     proc.on('error', (err) => resolve({ success: false, code: 1, output: `Failed to launch Python: ${err.message}` }));
   });
 });
@@ -1219,6 +1296,7 @@ app.on('before-quit', () => {
 // so the rules downstream of it were only checkable by reading them. Moved out
 // so tests/onepager_test.js can call them directly.
 const onePager = require('./lib/onepager');
+const { pipelineBackups } = require('./lib/pipeline_backups');
 
 // Every One-Pager already sitting in the shared folder for this event type,
 // whichever machine wrote it. This is what lets someone who ALREADY has a
