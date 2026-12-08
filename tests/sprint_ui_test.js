@@ -155,6 +155,7 @@ vm.runInContext(fs.readFileSync(path.join(__dirname,'..','renderer','app.js'),'u
   //     so claiming the chapter line did not swallow the rest of the scope.
   assert(detail.includes('Webstore offers'), 'roadmap lines without a tool tab are not shown');
   assert(/data-view="event-packs-view"/.test(detail), 'Event Pack line not linked to the Event Packs tab');
+  assert(/data-view="album-collection-view"/.test(detail), 'Card Collection card not linked to the Album Collection tab');
   console.log("OK  Event Packs is a card linked to its tab; Webstore offers (no tab) still listed");
 
   // 5. A planned-but-unconfigured sprint surfaces the drift loudly.

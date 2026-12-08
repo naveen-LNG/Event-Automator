@@ -63,6 +63,7 @@ UPDATE_KEYWORDS = [
     ("full_screen_gift", ["full screen offer", "full-screen offer"]),
     ("endless_treasure", ["endless discount", "endless treasure"]),
     ("event_packs",      ["event pack"]),
+    ("card_collection",  ["card collection"]),
     # A compiled pattern rather than a substring: "Chapter 84 + Star Chest" is
     # actionable, a bare mention of "chapter" is not, and claiming the latter
     # would strand it in a tab that can never satisfy it instead of leaving it
@@ -81,20 +82,29 @@ TAB_LABELS = {
     "full_screen_gift": "Full Screen Gift",
     "endless_treasure": "Endless Treasure",
     "event_packs": "Event Packs",
+    "card_collection": "Card Collection",
     "chapter": "Chapter Update",
 }
 
-# Where "is it configured?" is read from. Columns are 0-indexed and were
-# verified against real workbooks in branches/Misc. decoration_shop is absent
-# on purpose: it writes to skin_shop/icon/item/card, none of which carry a
-# date column, so it cannot be detected by window overlap. Reporting it as
-# "manual check" is honest; reporting it as missing would be a false alarm.
+# Where "is it configured?" is read from: header names (first line of the
+# header cell), never positions - the team inserts $AB-test columns. A row
+# counts when its dates overlap the sprint; start_only rows (long cycles that
+# span several sprints) count only when they START in it. decoration_shop has
+# no window of its own and is read by _decoration_rows instead.
 CONFIG_SOURCES = {
     # Header names instead of positions: the team inserts AB-test columns into 活动数据.
     "minigames":        dict(file="mini_mgr.xlsx",         sheet="活动数据",   start="开始时间", end="结束时间", switch="控制开关", name="活动类型"),
     "trivia":           dict(file="mini_mgr.xlsx",         sheet="活动数据",   start="开始时间", end="结束时间", switch="控制开关", name="活动类型", only_type="答题挑战"),
-    "battlepass":       dict(file="battle_pass.xlsx",      sheet="battle_pass", start=2, end=3, switch=1,    name=4),
-    "holiday_bp":       dict(file="festivals_bp.xlsx",     sheet="festivals_bp", start=2, end=3, switch=1,   name=4),
+    # A 4-week cycle spans two sprints; the roadmap names it where it starts.
+    "battlepass":       dict(file="battle_pass.xlsx",      sheet="battle_pass", start="开始时间", end="结束时间",
+                             switch="活动开关", name="周期ID", start_only=True),
+    # festivals_bp gained 活动开关$LNHC2 at col 2, which broke the old positions,
+    # and retired cycles had 结束时间 pushed out to 2026-11-30, so overlap matched them all.
+    "holiday_bp":       dict(file="festivals_bp.xlsx",     sheet="festivals_bp", start="开始时间", end="结束时间",
+                             switch="活动开关", name="周期ID", start_only=True),
+    # One ~8-week cycle per row; the roadmap names it in the sprint it starts.
+    "card_collection":  dict(file="card_collection.xlsx",  sheet="card_collection", start="开始时间", end="结束时间",
+                             switch="活动开关", name="周期ID", start_only=True),
     "endless_treasure": dict(file="endless_treasure.xlsx", sheet="折扣链推荐", start=3, end=4,  switch=8,    name=9),
     "weekly_gift":      dict(file="store.xlsx",            sheet="weekly_gift", start=3, end=4, switch=2,    name=1),
     # recommend_gift holds every gift type; the full-screen one is 栏位归属=16.
@@ -391,7 +401,32 @@ def _header_index(design_path, src, v):
     return names.index(v) if v in names else None
 
 
+def _decoration_rows(design_path, win_start, win_end):
+    """Decoration Shop renew: each renew adds 3 皮肤Item rows whose 预计下架时间 is
+    the NEXT renew day. So the batch listed in this sprint is the next delist
+    date after one that falls on this sprint's start (+-2 days: 2026-10-14 for
+    the 10-15 sprint, which is also the last day of the sprint before)."""
+    src = dict(file="skin_shop.xlsx", sheet="皮肤Item")
+    di, ni = _header_index(design_path, src, "预计下架时间"), _header_index(design_path, src, "皮肤商品ID")
+    if di is None:
+        return None
+    by_day = {}
+    for r in _sheet_rows(design_path, src["file"], src["sheet"]):
+        d = _to_date(r[di]) if r and len(r) > di else None
+        if d:
+            by_day.setdefault(d, []).append(str(r[ni]) if ni is not None else "")
+    days = sorted(by_day)
+    listed = [d for d in days if abs((d - win_start).days) <= 2]
+    nxt = [d for d in days if listed and d > listed[0]]
+    if not nxt:
+        return []
+    return [{"name": i, "start": listed[0].isoformat(), "end": nxt[0].isoformat(), "switch": ""}
+            for i in by_day[nxt[0]]]
+
+
 def _configured_rows(design_path, tab, win_start, win_end):
+    if tab == "decoration_shop":
+        return _decoration_rows(design_path, win_start, win_end)
     src = CONFIG_SOURCES.get(tab)
     if not src:
         return None          # not auto-detectable
@@ -413,6 +448,8 @@ def _configured_rows(design_path, tab, win_start, win_end):
         e = _to_date(r[ei]) if ei is not None and len(r) > ei else None
         e = e or s
         if s > win_end or e < win_start:
+            continue
+        if src.get("start_only") and s < win_start:
             continue
         if src.get("only_type"):
             ni = src["name"]
@@ -526,8 +563,8 @@ def sprint_status(design_path, sprint):
             "rows": (rows or [])[:6],
         })
 
-    # Roadmap lines with no owning tab (Star Chest on its own, Event Pack theme,
-    # Webstore offers, Card Collection, surveys) - shown read-only so the
+    # Roadmap lines with no owning tab (Star Chest on its own, Webstore offers,
+    # surveys) - shown read-only so the
     # sprint's full scope is visible even though this tool can't action them.
     other = [u["text"] for u in sprint["updates"] if not u.get("tab")]
     return {"tabs": tabs, "other_updates": other}

@@ -123,6 +123,19 @@ check(all("event pack" not in o.lower() for o in st["other_updates"]),
       f"'Event Pack theme refresh' still listed as unactionable: {st['other_updates']}")
 print(f"OK  Event Packs tab claims its roadmap line and finds {counts['event_packs']} slot rows")
 
+# Long cycles count only in the sprint they START in, and Decoration Shop is read
+# from 皮肤Item 预计下架时间. Nov Event 2 (11-19) planned all four; Nov Event 1 none.
+nov = {s["name"]: s for s in sprints}
+st_n2 = {t["tab"]: t for t in sb.sprint_status(DESIGN, nov["Nov Event 2"])["tabs"]}
+st_n1 = {t["tab"]: t for t in sb.sprint_status(DESIGN, nov["Nov Event 1"])["tabs"]}
+for tab in ("holiday_bp", "battlepass", "card_collection", "decoration_shop"):
+    check(st_n2[tab]["status"] == "done", f"Nov Event 2 {tab}: {st_n2[tab]['status']}")
+for tab in ("battlepass", "card_collection", "decoration_shop"):
+    check(st_n1[tab]["status"] == "n/a", f"Nov Event 1 {tab} should be n/a (cycle started earlier): {st_n1[tab]['status']}")
+check(st_n2["decoration_shop"]["count"] == 3, f"deco renew = 3 items, got {st_n2['decoration_shop']['count']}")
+check(st_n1["holiday_bp"]["count"] == 1, f"retired holiday BPs (end pushed to 11-30) leak in: {st_n1['holiday_bp']['count']}")
+print("OK  Nov Event 2: Holiday BP, Battle Pass, Card Collection, Decoration Shop configured; none leak into Nov Event 1")
+
 # Drift the board must surface: a planned sprint with no configured event comes
 # back unmatched and with its tabs outstanding.
 #
