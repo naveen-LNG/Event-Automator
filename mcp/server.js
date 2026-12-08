@@ -493,7 +493,7 @@ function designTools() {
     {
       name: 'sprint_status',
       description: 'Sprint Board: the Feishu roadmap sprint (current by default) against what the branch has configured, per tool tab. Read-only.',
-      inputSchema: { type: 'object', properties: { ...WHERE, sprint: { type: 'string', description: 'Sprint name, e.g. "Dec Event 1".' } } },
+      inputSchema: { type: 'object', properties: { ...WHERE, sprint: { type: 'string', description: 'Sprint name, e.g. "Dec Event 1 (2026)". Without the year, the one nearest today.' } } },
     },
   ];
 }
@@ -530,7 +530,7 @@ async function callDesignTool(name, args) {
     return jsonResult({ ...where, ...await runPythonArgs('event_packs', a) });
   }
   if (name === 'sprint_status') {
-    const res = await runPython('sprint_board', { roadmap_path: path.join(dataRoot(), 'Roadmap', 'Roadmap.xlsx'),
+    const res = await runPython('sprint_board', { roadmap_path: path.join(dataRoot(), 'Roadmap'),
       design_path: w.design, selected_sprint: args.sprint || null });
     return jsonResult({ ...where, selected: res.selected, current_sprint: res.current_sprint, detail: res.detail,
                         error: res.error, sprints: (res.sprints || []).map(s => s.name) });

@@ -14,7 +14,7 @@ const DESIGN = path.join(BRANCH, 'design', 'DesignData', 'WorkSpcae_Design', 'de
 assert(fs.existsSync(DESIGN), `design folder not found: ${DESIGN} (set EA_SKIPBO_ROOT)`);
 const payload = path.join(PY, '_uitest_payload.json');
 fs.writeFileSync(payload, JSON.stringify({
-  roadmap_path: path.resolve(__dirname, '..', 'ideationData', 'Roadmap', 'Roadmap.xlsx'),
+  roadmap_path: path.resolve(__dirname, '..', 'ideationData', 'Roadmap'),
   design_path: DESIGN,
   year_hint: 2026
 }));
@@ -79,7 +79,7 @@ const api = new Proxy({
     if (!selectedSprint) return { success: true, data: REAL };
     const p2 = path.join(PY, '_uitest_p2.json');
     fs.writeFileSync(p2, JSON.stringify({
-      roadmap_path: path.resolve(__dirname, '..', 'ideationData', 'Roadmap', 'Roadmap.xlsx'),
+      roadmap_path: path.resolve(__dirname, '..', 'ideationData', 'Roadmap'),
       design_path: DESIGN,
       year_hint: 2026, selected_sprint: selectedSprint }));
     const o = cp.execFileSync(path.join(PY, 'python.exe'), ['pybackend_cli.py','sprint_board','_uitest_p2.json'],
@@ -119,7 +119,20 @@ vm.runInContext(fs.readFileSync(path.join(__dirname,'..','renderer','app.js'),'u
   //    the roadmap's sprints are 14-day windows, so a test that asserts on
   //    today's sprint passes for a fortnight and then fails on a calendar
   //    rollover with nothing having changed in the code.
-  sel.value = 'Aug Event 1';
+  // Two roadmap files (2026 + 2027) are merged, so names carry their year.
+  assert(sel.innerHTML.includes('Jan Event 1 (2027)') && sel.innerHTML.includes('Dec Event 2 (2027)'),
+    '2027 sprints missing from the picker');
+  sel.value = 'Mar Event 2 (2027)';
+  await sel.fire('change', { target: sel });
+  await new Promise(r => setTimeout(r, 400));
+  const d27 = get('#sprint-detail').innerHTML;
+  assert(d27.includes('Sort'), '2027 sprint detail missing its event (Sort)');
+  assert(d27.includes('Chapter Update'), '2027 sprint detail missing the Chapter Update card');
+  // Chapter 97 isn't in pve_chapter.xlsx yet, so its card is a TODO (numbers show only once configured).
+  assert(d27.includes('sp-todo'), '2027 sprint shows no TODO cards, though nothing for it is configured');
+  console.log('OK  2027 roadmap merged: Mar Event 2 (2027) shows Sort + Chapter Update as TODO');
+
+  sel.value = 'Aug Event 1 (2026)';
   await sel.fire('change', { target: sel });
   await new Promise(r => setTimeout(r, 400));
   const detail = get('#sprint-detail').innerHTML;

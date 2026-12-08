@@ -81,20 +81,40 @@ npm start           # launches the app against the local pybackend_dist/ build
 ## Sprint Board and the roadmap
 
 The **Sprint Board** tab joins the studio roadmap (the plan) against what is
-actually configured in the design workbooks (the reality). The roadmap is the
-Feishu export committed at `ideationData/Roadmap/Roadmap.xlsx`, and it ships
-inside the installer, so the tab works with no setup.
+actually configured in the design workbooks (the reality). The roadmap is one
+Feishu export per year, committed as `ideationData/Roadmap/Roadmap_<year>.xlsx`
+(`Roadmap_2026.xlsx`, `Roadmap_2027.xlsx`). Every `Roadmap*.xlsx` in that
+folder is loaded and merged in date order, and they ship inside the installer,
+so the tab works with no setup.
+
+- **Year:** taken from the filename, else from a `Q1 2027` header row, else
+  today. Keep the year in the filename: the 2026 export has no year anywhere
+  inside it.
+- **Year rollover:** columns run in date order, so the year steps up when a
+  sprint's start month drops. A file that opens on a Dec→Jan sprint
+  (`12.31-01.13`) starts in December of the year before.
+- **Overlap:** when two files plan a sprint with the same start date, the
+  later year's file wins.
+- **Names:** with more than one file, sprint names carry their roadmap year,
+  e.g. `Dec Event 1 (2026)`. The MCP `sprint_status` tool also accepts a bare
+  name and picks the one nearest to today.
+- **Rows** are found by their column-A label (`Skip-Bo Roadmap`, `Launch Date`,
+  `Update Method`, `LiveOps…`), so added rows such as 2027's `Quarter` and
+  `Event` rows don't break parsing. Rows with other labels (`Payment/Retention
+  Features`, notes) are not shown.
 
 Either the Strict or the ordinary OOXML export flavour works — the parser
 handles both, so there is no save-as setting to remember.
 
-To refresh the plan, re-export from Feishu over that file and commit it; then
-rebuild so the new export is picked up by installed copies.
+To refresh the plan, re-export from Feishu over that year's file and commit it;
+for a new year add `Roadmap_<year>.xlsx`. Then rebuild so the new export is
+picked up by installed copies.
 
-> **This repository is private, and must stay private.** The roadmap holds
-> unreleased event names, launch dates and the monetisation schedule. If the
-> repo is ever made public, remove `ideationData/Roadmap/` from both the working
-> tree *and* the git history first, and re-add it to `.gitignore`.
+> **This repository is public.** The committed roadmaps expose unreleased event
+> names, launch dates and the monetisation schedule to anyone. That was chosen
+> deliberately (2026 on 2026-11-26, 2027 on 2026-12-08). To withdraw them,
+> remove `ideationData/Roadmap/` from the working tree *and* the git history,
+> and re-add it to `.gitignore`.
 
 ## Keeping this repo in sync with the live tool
 

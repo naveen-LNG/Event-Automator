@@ -5,23 +5,77 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 import sprint_board as sb
 
-ROADMAP = r"C:\SkipBo\tools\EventAutomationDesktop\ideationData\Roadmap\Roadmap.xlsx"
-DESIGN  = r"C:\SkipBo\branches\Misc\design\DesignData\WorkSpcae_Design\design"
+import datetime as dt
+
+# Runs from pybackend-src/ and from pybackend_dist/python/: find the repo's roadmap folder.
+_here = os.path.dirname(os.path.abspath(__file__))
+ROADMAP_DIR = next((p for p in (os.path.join(_here, *[".."] * n, "ideationData", "Roadmap") for n in (1, 2))
+                    if os.path.isdir(p)), "")
+ROADMAP = os.path.join(ROADMAP_DIR, "Roadmap_2026.xlsx")
+ROADMAP_2027 = os.path.join(ROADMAP_DIR, "Roadmap_2027.xlsx")
+SKIPBO_ROOT = os.environ.get("EA_SKIPBO_ROOT", r"D:\Work\SkipBo")
+DESIGN = os.path.join(SKIPBO_ROOT, r"branches\Misc\design\DesignData\WorkSpcae_Design\design")
 
 def check(c, m):
     if not c:
         print("FAIL:", m); sys.exit(1)
 
-if not os.path.exists(ROADMAP):
-    print("SKIP: roadmap export not present"); sys.exit(0)
-# The design side is an SVN working copy that only the design machines have.
-# Guarded so this suite can be wired into npm test: it was left out of it
-# precisely because it would fail on a machine without this checkout, and being
-# outside npm test is how three stale assertions in it went unnoticed.
-if not os.path.isdir(DESIGN):
-    print(f"SKIP: design working copy not present at {DESIGN}"); sys.exit(0)
+# The roadmaps are committed, so a missing one is a failure, not a skip:
+# a stale hardcoded path here skipped this whole suite unnoticed for months.
+check(os.path.exists(ROADMAP), f"roadmap export missing: {ROADMAP}")
+check(os.path.exists(ROADMAP_2027), f"roadmap export missing: {ROADMAP_2027}")
 
-sprints = sb.read_roadmap(ROADMAP, 2026)
+# ---- 2027 export: Quarter row added, LiveOps block moved to row 6 ----
+# Parsed with the wrong year on purpose: the year must come from the file.
+s27 = sb.read_roadmap(ROADMAP_2027, 2026)
+check(len(s27) == 26, f"2027: expected 26 sprint columns, got {len(s27)}")
+check(all(s["roadmap_year"] == 2027 for s in s27), "2027: roadmap_year not taken from the filename")
+check(all(s["start"] and s["end"] for s in s27),
+      f"2027: undated sprints {[s['name'] for s in s27 if not s['start']]}")
+# Launch Date is a real date in this export: it must equal the parsed start.
+for s in s27:
+    launch = dt.date(1899, 12, 30) + dt.timedelta(days=int(s["launch_hint"]))
+    check(launch.isoformat() == s["start"], f"2027 {s['name']}: start {s['start']} != launch {launch}")
+print("OK  2027: 26 sprints, every start equals its Launch Date")
+# Year rollover: the file opens on a Dec->Jan sprint and ends in late December.
+check((s27[0]["start"], s27[0]["end"]) == ("2026-12-31", "2027-01-13"), f"2027 Jan Event 1: {s27[0]}")
+check((s27[1]["start"], s27[-1]["end"]) == ("2027-01-14", "2027-12-29"), "2027: rollover drifted")
+check(all(a["end"] < b["start"] for a, b in zip(s27, s27[1:])), "2027: sprints overlap or are out of order")
+print("OK  2027 rollover: Jan Event 1 = 2026-12-31..2027-01-13, Dec Event 2 ends 2027-12-29")
+# No LiveOps line dropped: every non-empty line is a section header, event or update.
+g27 = sb._read_grid(ROADMAP_2027)
+live_row = sb._row_map(g27)["liveops"]
+check(live_row == 6, f"2027: LiveOps row should be 6, got {live_row}")
+for s in s27:
+    lines = [l for l in g27[(live_row, s["column"])].split("\n") if l.strip()]
+    headers = sum(1 for l in lines if l.strip().lower().startswith(("event:", "main regular updates", "update:")))
+    check(len(lines) == headers + len(s["events"]) + len(s["updates"]),
+          f"2027 {s['name']}: {len(lines)} lines vs {headers}+{len(s['events'])}+{len(s['updates'])}")
+check(sb._planned_chapters(s27[-1]) == [117], f"2027 Dec Event 2 chapter: {sb._planned_chapters(s27[-1])}")
+print("OK  2027: no LiveOps line dropped; Dec Event 2 plans chapter 117")
+
+# ---- Both years merged, as the app loads them ----
+allsp = sb.read_roadmaps(ROADMAP_DIR, 2027)
+names = [s["name"] for s in allsp]
+check(len(names) == len(set(names)), "merged: duplicate sprint names")
+jan1 = [s for s in allsp if s["start"] == "2026-12-31"]
+check(len(jan1) == 1 and jan1[0]["name"] == "Jan Event 1 (2027)", f"merged: 12-31 sprint not taken from 2027: {jan1}")
+check(jan1[0]["events"][0]["title"] == "Management", "merged: 2027 plan should win for 12-31 (2026 file says Sort)")
+dated = [s["start"] for s in allsp if s["start"]]
+check(dated == sorted(dated), "merged: not in date order")
+check(len(allsp) == 22 - 2 + 26, f"merged: expected 46 columns, got {len(allsp)}")
+# With today's year = 2027, the 2026 file must still parse as 2026.
+check(next(s for s in allsp if s["name"] == "May Event 1 (2026)")["start"] == "2026-04-30",
+      "merged: 2026 file re-dated by year_hint")
+today = dt.date(2026, 12, 8)
+check(sb._pick_sprint(allsp, "Dec Event 1", today)["start"] == "2026-12-03", "bare name should pick nearest year")
+check(sb._pick_sprint(allsp, "May Event 1", dt.date(2027, 5, 1))["name"] == "★ May Event 1 (2027)",
+      "bare name should ignore the star and pick 2027")
+print(f"OK  merged: {len(allsp)} columns, 2027 wins on 12-31, names unique, bare names resolve")
+
+sprints = sb.read_roadmap(ROADMAP, 2027)
+check([s["start"] for s in sprints if s["name"] == "Jan Event 2"] == ["2027-01-14"],
+      "2026 file: Jan Event 2 should roll into 2027")
 check(len(sprints) >= 20, f"expected ~22 sprint columns, got {len(sprints)}")
 print(f"OK  parsed {len(sprints)} columns from Strict-OOXML roadmap (openpyxl cannot read this file at all)")
 
@@ -46,8 +100,9 @@ streak = [u for u in aug2["updates"] if u["tab"] == "streak_challenge"]
 check(streak, "'- - Streak Challenge refresh' (source typo) failed to map")
 print("OK  source typo '- - Streak Challenge refresh' still maps to the Streak tab")
 
+# The design side is an SVN working copy that only the design machines have.
 if not os.path.isdir(DESIGN):
-    print("SKIP: Misc design data not present; roadmap-only checks passed"); sys.exit(0)
+    print(f"SKIP: design working copy not present at {DESIGN}; roadmap-only checks passed"); sys.exit(0)
 
 # Date join: roadmap marketing name -> internal config code.
 st = sb.sprint_status(DESIGN, aug1)

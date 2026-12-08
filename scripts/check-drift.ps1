@@ -202,7 +202,7 @@ Get-ChildItem $liveDesktop -Force | ForEach-Object {
 # ideationData is only partly tracked, so classify its subfolders explicitly too.
 $ideationKnown = @{
     "Events" = "only Events\TEMPLATES is tracked; per-event output is generated"
-    "Roadmap" = "Feishu roadmap export - tracked (repo is private); compared below"
+    "Roadmap" = "Feishu roadmap exports, one per year - tracked (repo is PUBLIC, user's choice); compared below"
     "StyleReference" = "art render specs + reference images read by art_reference.py; compared above"
 }
 $liveIdeation = Join-Path $liveDesktop "ideationData"
@@ -212,14 +212,15 @@ if (Test-Path $liveIdeation) {
             $drift += "UNCLASSIFIED under ideationData (decide: track or ignore): $($_.Name)"
         }
     }
-    # The Sprint Board tab hard-requires this file at runtime, and it ships in
+    # The Sprint Board tab hard-requires these files at runtime, and they ship in
     # the build, so an out-of-sync copy here means shipping a stale roadmap.
-    $rel = "ideationData\Roadmap\Roadmap.xlsx"
-    $liveRoadmap = Join-Path $liveIdeation "Roadmap\Roadmap.xlsx"
-    if (Test-Path $liveRoadmap) {
-        Compare-File $rel $liveRoadmap (Join-Path $repoRoot $rel)
-    } else {
-        Write-Warning "$rel is absent from the live tool - the Sprint Board tab will not work in builds made from this tree."
+    $liveRoadmaps = @(Get-ChildItem (Join-Path $liveIdeation "Roadmap") -Filter "Roadmap*.xlsx" -File -ErrorAction SilentlyContinue)
+    foreach ($f in $liveRoadmaps) {
+        $rel = "ideationData\Roadmap\$($f.Name)"
+        Compare-File $rel $f.FullName (Join-Path $repoRoot $rel)
+    }
+    if ($liveRoadmaps.Count -eq 0) {
+        Write-Warning "No Roadmap*.xlsx in the live tool - the Sprint Board tab will not work in builds made from this tree."
     }
 }
 

@@ -1939,8 +1939,9 @@ ipcMain.handle('ideation:retract', async (evt, { eventType, entryId, reason }) =
 // the active branch (what's actually configured). Read-only — it never writes
 // anything, so it's safe to refresh on every visit.
 
+// The folder: sprint_board merges every Roadmap*.xlsx in it (one per year).
 function roadmapPath() {
-  return path.join(ideationDataRoot(), 'Roadmap', 'Roadmap.xlsx');
+  return path.join(ideationDataRoot(), 'Roadmap');
 }
 
 // ---- Reference images (ComfyUI / Nano Banana) ----
@@ -2010,8 +2011,8 @@ ipcMain.handle('artreq:regenImage', async (evt, { eventType, variation, variatio
 
 ipcMain.handle('sprint:board', async (evt, { designPath, selectedSprint }) => {
   const rp = roadmapPath();
-  if (!fs.existsSync(rp)) {
-    return { success: false, output: 'No roadmap found. Export the Feishu roadmap to ' + rp };
+  if (!fs.existsSync(rp) || !fs.readdirSync(rp).some(f => /^roadmap.*\.xlsx$/i.test(f))) {
+    return { success: false, output: 'No roadmap found. Export the Feishu roadmap to ' + path.join(rp, 'Roadmap_<year>.xlsx') };
   }
   const tmp = tempJsonFile('sprint_board');
   fs.writeFileSync(tmp, JSON.stringify({

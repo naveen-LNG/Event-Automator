@@ -12,12 +12,18 @@ Two halves, deliberately kept separate:
    happens to handle the ordinary transitional namespace, meaning either
    export flavour works and nobody has to remember a save-as setting.
 
-   The sheet is TRANSPOSED: one column per sprint, with
-     row 2 = sprint name ("Aug Event 2")
-     row 3 = launch date as M.DD
-     row 4 = update method ("Patch" | "Store Submission")
-     row 5 = free-text LiveOps block: an "Event:" list then a
-             "Main Regular Updates:" list.
+   The sheet is TRANSPOSED: one column per sprint. Rows are found by their
+   column-A label, because the 2027 export added a Quarter row and an Event
+   title row and so moved the LiveOps block down one:
+     "Skip-Bo Roadmap" = sprint name ("Aug Event 2")
+     "Launch Date"     = launch date (M.DD text in 2026, a real date in 2027)
+     "Update Method"   = "Patch" | "Store Submission"
+     "LiveOps ..."     = free-text block: an "Event:" list then a
+                         "Main Regular Updates:" list.
+
+   One file per year (Roadmap_2026.xlsx, Roadmap_2027.xlsx). The year comes
+   from the filename, then a "Q1 2027" header, then today; read_roadmaps()
+   merges every file by date.
 
 2. sprint_status() - the ACTUAL. Scans the same design workbooks the rest of
    this tool writes to, matching rows whose date range overlaps the sprint
@@ -193,20 +199,64 @@ def _parse_liveops(block, year_hint):
     return events, updates
 
 
+ROW_LABELS = (("name", "skip-bo roadmap", 2), ("launch", "launch date", 3),
+              ("method", "update method", 4), ("liveops", "liveops", 5))
+YEAR_SUFFIX_RE = re.compile(r"\s*\((20\d\d)\)$")
+
+
+def _row_map(grid):
+    """Row number per field, by column-A label; the 2026 layout as fallback."""
+    rows = {}
+    for (r, c), v in sorted(grid.items()):
+        if c == 1:
+            low = v.strip().lower()
+            for key, prefix, _ in ROW_LABELS:
+                if low.startswith(prefix):
+                    rows.setdefault(key, r)
+    return {key: rows.get(key, default) for key, _, default in ROW_LABELS}
+
+
+def _file_year(path, grid, year_hint):
+    m = re.search(r"(20\d\d)", os.path.basename(path))
+    if m:
+        return int(m.group(1))
+    for (r, _), v in sorted(grid.items()):
+        m = re.search(r"\bQ[1-4]\s+(20\d\d)\b", v)
+        if r == 1 and m:
+            return int(m.group(1))
+    return year_hint
+
+
 def read_roadmap(path, year_hint):
     """Parsed sprint columns, left to right."""
     grid = _read_grid(path)
     if not grid:
         return []
+    rows = _row_map(grid)
+    roadmap_year = _file_year(path, grid, year_hint)
+    year, prev_month = roadmap_year, None
     maxcol = max(c for _, c in grid)
     sprints = []
     for col in range(2, maxcol + 1):
-        name = (grid.get((2, col)) or "").strip()
-        block = grid.get((5, col)) or ""
+        name = (grid.get((rows["name"], col)) or "").strip()
+        block = grid.get((rows["liveops"], col)) or ""
         if not name and not block.strip():
             continue
-        method = (grid.get((4, col)) or "").strip()
-        events, updates = _parse_liveops(block, year_hint)
+        method = (grid.get((rows["method"], col)) or "").strip()
+
+        # Columns run in date order, so the year steps up when the start
+        # month drops. A file that opens on a Dec->Jan sprint (2027's
+        # 12.31-01.13) starts in December of the year before.
+        m = DATE_RANGE_RE.search(block)
+        if m:
+            sm, em = int(m.group(1)), int(m.group(3))
+            if prev_month is None:
+                if sm == 12 and em == 1:
+                    year -= 1
+            elif sm < prev_month:
+                year += 1
+            prev_month = sm
+        events, updates = _parse_liveops(block, year)
 
         # The event's own date range is authoritative. Row 3's launch date is
         # a float with precision damage (8.1999999999999993) whose fraction is
@@ -226,7 +276,8 @@ def read_roadmap(path, year_hint):
         sprints.append({
             "column": col,
             "name": name,
-            "launch_hint": (grid.get((3, col)) or "").strip(),
+            "roadmap_year": roadmap_year,
+            "launch_hint": (grid.get((rows["launch"], col)) or "").strip(),
             "method": method,
             "is_milestone": method.lower().startswith("store submission"),
             "start": start,
@@ -236,6 +287,49 @@ def read_roadmap(path, year_hint):
             "updates": updates,
         })
     return sprints
+
+
+def read_roadmaps(path, year_hint):
+    """Every Roadmap*.xlsx in a folder (or one file), merged in date order.
+
+    Years overlap at the edges (both files plan 12.31-01.13), so a sprint
+    from a later-year file replaces one with the same start date. With more
+    than one file, names get the roadmap year: "Dec Event 1 (2026)".
+    """
+    if os.path.isdir(path):
+        files = [os.path.join(path, f) for f in os.listdir(path)
+                 if f.lower().startswith("roadmap") and f.lower().endswith(".xlsx") and not f.startswith("~$")]
+    else:
+        files = [path]
+    per_file = sorted((read_roadmap(f, year_hint) for f in files),
+                      key=lambda sps: sps[0]["roadmap_year"] if sps else 0)
+
+    merged = {}
+    for fi, sprints in enumerate(per_file):
+        last = ""
+        for sp in sprints:
+            # Undated columns (Store Submission) sort just after the sprint before them.
+            sort_key = sp["start"] or last + "~"
+            last = sp["start"] or last
+            merged[sp["start"] or (fi, sp["column"])] = (sort_key, fi, sp)
+    out = [sp for _, _, sp in sorted(merged.values(), key=lambda t: t[:2])]
+    if len(per_file) > 1:
+        for sp in out:
+            sp["name"] = f"{sp['name']} ({sp['roadmap_year']})"
+    return out
+
+
+def _pick_sprint(sprints, wanted, today):
+    """Exact name, else the same name without year/star nearest to today."""
+    if not wanted:
+        return None
+    exact = next((s for s in sprints if s["name"] == wanted), None)
+    if exact:
+        return exact
+    bare = lambda n: YEAR_SUFFIX_RE.sub("", n).replace("★", "").strip().lower()
+    hits = [s for s in sprints if bare(s["name"]) == bare(wanted)]
+    return min(hits, default=None, key=lambda s: abs((dt.date.fromisoformat(s["start"]) - today).days)
+               if s.get("start") else 10 ** 6)
 
 
 # ---------------- Config workbooks (the actual) ----------------
@@ -470,11 +564,11 @@ def main():
 
     if not roadmap_path or not os.path.exists(roadmap_path):
         print(json.dumps({"error": f"Roadmap not found at {roadmap_path}. "
-                                   f"Export the Feishu sheet to ideationData/Roadmap/Roadmap.xlsx."}))
+                                   f"Export the Feishu sheet to ideationData/Roadmap/Roadmap_<year>.xlsx."}))
         sys.exit(1)
 
     try:
-        sprints = read_roadmap(roadmap_path, year_hint)
+        sprints = read_roadmaps(roadmap_path, year_hint)
         if not sprints:
             print(json.dumps({"error": "No sprint columns found in the roadmap sheet."}))
             sys.exit(1)
@@ -487,7 +581,7 @@ def main():
                     current = sp["name"]
                     break
 
-        chosen = next((s for s in sprints if s["name"] == selected), None)
+        chosen = _pick_sprint(sprints, selected, today)
         if chosen is None:
             chosen = next((s for s in sprints if s["name"] == current), None) or \
                      next((s for s in sprints if not s["is_milestone"]), sprints[0])
