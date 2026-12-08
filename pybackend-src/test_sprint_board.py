@@ -116,6 +116,12 @@ check(counts["minigames"] == 5, f"expected 5 minigames in the window, got {count
 check(counts["full_screen_gift"] <= 2,
       f"full_screen_gift not filtered to 栏位归属=16 (got {counts['full_screen_gift']})")
 print(f"OK  per-tab counts sane (minigames=5, full-screen gift={counts['full_screen_gift']} after slot-16 filter)")
+# Both read recommend_gift by header: an inserted Alias column once made full-screen read 0 forever.
+check(counts["full_screen_gift"] >= 1, "full_screen_gift found no 栏位归属=16 row in Aug Event 1")
+check(counts["event_packs"] >= 8, f"Aug Event 1 stage packs (A-D slot rows) not found: {counts['event_packs']}")
+check(all("event pack" not in o.lower() for o in st["other_updates"]),
+      f"'Event Pack theme refresh' still listed as unactionable: {st['other_updates']}")
+print(f"OK  Event Packs tab claims its roadmap line and finds {counts['event_packs']} slot rows")
 
 # Drift the board must surface: a planned sprint with no configured event comes
 # back unmatched and with its tabs outstanding.

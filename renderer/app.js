@@ -5213,7 +5213,7 @@
     battlepass: 'battlepass-view', holiday_bp: 'holiday-bp-view',
     decoration_shop: 'decoration-shop-view', streak_challenge: 'streak-challenge-view',
     weekly_gift: 'weekly-gift-view', full_screen_gift: 'full-screen-gift-view',
-    endless_treasure: 'endless-treasure-view', chapter: 'chapter-view'
+    endless_treasure: 'endless-treasure-view', event_packs: 'event-packs-view', chapter: 'chapter-view'
   };
   const STATUS_META = {
     done:   { cls: 'sp-done',   label: 'Configured', mark: '✓' },

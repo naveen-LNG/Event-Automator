@@ -62,6 +62,7 @@ UPDATE_KEYWORDS = [
     ("weekly_gift",      ["weekly offer"]),
     ("full_screen_gift", ["full screen offer", "full-screen offer"]),
     ("endless_treasure", ["endless discount", "endless treasure"]),
+    ("event_packs",      ["event pack"]),
     # A compiled pattern rather than a substring: "Chapter 84 + Star Chest" is
     # actionable, a bare mention of "chapter" is not, and claiming the latter
     # would strand it in a tab that can never satisfy it instead of leaving it
@@ -79,6 +80,7 @@ TAB_LABELS = {
     "weekly_gift": "Weekly Gift",
     "full_screen_gift": "Full Screen Gift",
     "endless_treasure": "Endless Treasure",
+    "event_packs": "Event Packs",
     "chapter": "Chapter Update",
 }
 
@@ -95,11 +97,15 @@ CONFIG_SOURCES = {
     "holiday_bp":       dict(file="festivals_bp.xlsx",     sheet="festivals_bp", start=2, end=3, switch=1,   name=4),
     "endless_treasure": dict(file="endless_treasure.xlsx", sheet="折扣链推荐", start=3, end=4,  switch=8,    name=9),
     "weekly_gift":      dict(file="store.xlsx",            sheet="weekly_gift", start=3, end=4, switch=2,    name=1),
-    # recommend_gift holds every gift type; the full-screen one is 栏位归属=16
-    # (col 7). Without that filter the whole table matches and the count is
-    # meaningless.
-    "full_screen_gift": dict(file="store.xlsx",            sheet="recommend_gift", start=11, end=12, switch=4, name=1,
-                             where={7: "16"}),
+    # recommend_gift holds every gift type; the full-screen one is 栏位归属=16.
+    # Without that filter the whole table matches and the count is meaningless.
+    # By header: an inserted Alias column once shifted the old positions by one.
+    "full_screen_gift": dict(file="store.xlsx",            sheet="recommend_gift", start="开始时间", end="结束时间",
+                             switch="开关", name="Alias", where={"栏位归属": "16"}),
+    # Event Packs (stage gift packs): rows whose 开放条件 names an A/B/C/D slot.
+    "event_packs":      dict(file="store.xlsx",            sheet="recommend_gift", start="开始时间", end="结束时间",
+                             switch="开关", name="依赖活动",
+                             where={"开放条件": re.compile(r"^[ABCD]-活动礼包模板条件")}),
     "streak_challenge": dict(file="resident_task.xlsx",    sheet="任务链",     start=2, end=3,  switch=None, name=0),
 }
 
@@ -372,11 +378,16 @@ def _sheet_rows(design_path, filename, sheet):
 
 def _column_index(design_path, src, field):
     """0-based column for src[field]: an int as is, a header name looked up in the sheet's row 1."""
-    v = src[field]
+    return _header_index(design_path, src, src[field])
+
+
+def _header_index(design_path, src, v):
+    # Headers carry notes after a newline ("栏位归属\n1-活动礼包归属…"): match the first line.
     if not isinstance(v, str):
         return v
     _sheet_rows(design_path, src["file"], src["sheet"])
-    names = [str(h).strip() if h is not None else "" for h in _HEADER_CACHE[(design_path, src["file"], src["sheet"])]]
+    names = [str(h).split("\n")[0].strip() if h is not None else ""
+             for h in _HEADER_CACHE[(design_path, src["file"], src["sheet"])]]
     return names.index(v) if v in names else None
 
 
@@ -409,12 +420,13 @@ def _configured_rows(design_path, tab, win_start, win_end):
                 continue
         if src.get("where"):
             ok = True
-            for ci, want in src["where"].items():
-                got = str(r[ci]).strip() if len(r) > ci and r[ci] is not None else ""
+            for key, want in src["where"].items():
+                ci = _header_index(design_path, src, key)
+                got = str(r[ci]).strip() if ci is not None and len(r) > ci and r[ci] is not None else ""
                 # Sheet values arrive as "16" or 16 or 16.0 depending on cell type.
                 if got.endswith(".0"):
                     got = got[:-2]
-                if got != str(want):
+                if not (want.search(got) if hasattr(want, "search") else got == str(want)):
                     ok = False
                     break
             if not ok:
