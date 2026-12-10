@@ -82,7 +82,7 @@ SKIP_SHEETS = {"languages", "country"}
 
 # Parsing both workbooks costs ~5.1s; reading the snapshot back costs ~0.05s.
 # The panel is interactive, so the snapshot is not optional.
-SNAPSHOT_VERSION = 2   # bumped when tidy() stopped flattening newlines
+SNAPSHOT_VERSION = 3   # 3: all-English placeholder rows no longer count as shipped
 
 MAX_BATCH = 20          # English strings per model request
 MAX_NEIGHBOURS = 3      # memory examples shown per string
@@ -374,6 +374,9 @@ def _build_snapshot(design_path):
                     continue
                 key = norm_key(row[1])
                 entry = memory.setdefault(key, {"en": tidy(row[1])})
+                # English pasted into all six columns is a placeholder, not a translation
+                if all(len(row) > i and row[i] == row[1] for i in range(2, 2 + len(LANGS))):
+                    continue
                 for offset, lang in enumerate(LANGS, start=2):
                     value = row[offset] if len(row) > offset else None
                     # First writer wins, so the live sheets (read before the

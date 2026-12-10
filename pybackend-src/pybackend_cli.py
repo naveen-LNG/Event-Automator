@@ -163,6 +163,11 @@ def main():
     elif script == "loc_export_xlsx":
         import localization_translate
         localization_translate.export_main()
+    elif script in ("loc_diff", "loc_diff_export", "loc_diff_write", "loc_diff_undo", "loc_diff_has_undo"):
+        import loc_diff
+        {"loc_diff": loc_diff.scan_main, "loc_diff_export": loc_diff.export_main,
+         "loc_diff_write": loc_diff.write_main, "loc_diff_undo": loc_diff.undo_main,
+         "loc_diff_has_undo": loc_diff.has_undo_main}[script]()
     elif script == "xlsx_merge":
         import xlsx_merge
         xlsx_merge.main()

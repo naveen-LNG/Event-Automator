@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Event Automator (Standalone)</title>
-<link rel="stylesheet" href="style.css?v=48" />
+<link rel="stylesheet" href="style.css?v=49" />
 <link rel="stylesheet" href="theme-light.css?v=5" />
 </head>
 <body>
@@ -1284,6 +1284,13 @@
         <p class="settings-hint" id="loc-ext"></p>
       </div>
 
+      <div class="loc-mode" role="tablist" aria-label="Localization mode">
+        <button class="loc-mode-btn" type="button" role="tab" aria-selected="true" data-mode="paste">Paste English</button>
+        <button class="loc-mode-btn" type="button" role="tab" aria-selected="false" data-mode="diff">Since last release</button>
+      </div>
+
+      <div id="loc-paste-mode">
+
       <div class="stacked-card">
         <h2 class="card-title">English Input</h2>
         <div class="form-row">
@@ -1324,6 +1331,52 @@
       </div>
 
       <div id="loc-results"></div>
+      </div>
+
+      <div id="loc-diff-mode" hidden>
+        <div class="stacked-card">
+          <h2 class="card-title">Rows changed since the last release</h2>
+          <p class="settings-hint">Compares the active workspace's <strong>working copy</strong> (unsaved Excel edits are not seen; uncommitted saves are) of localization.xlsx and localization_quiz.xlsx with a baseline revision. By default the baseline is the last commit tagged with the previous release ticket (MN04-…).</p>
+          <div class="form-row">
+            <label class="form-label" for="ld-base">Baseline</label>
+            <div class="ld-base-row">
+              <select id="ld-base" class="text-input"><option value="auto">Auto: previous release ticket</option></select>
+              <button id="ld-scan" class="primary-btn" type="button">Scan</button>
+            </div>
+          </div>
+          <p class="settings-hint" id="ld-where"></p>
+          <p class="settings-hint ld-warn" id="ld-warning" hidden></p>
+        </div>
+
+        <div id="ld-body" hidden>
+          <div class="ld-chips" id="ld-chips" role="group" aria-label="Filter by status"></div>
+          <div class="ld-filters">
+            <label>Event <select id="ld-event" class="text-input"></select></label>
+            <label>Find <input id="ld-find" class="text-input" type="search" placeholder="key or English"></label>
+            <label class="ld-check"><input id="ld-hide-keep" type="checkbox" checked> Hide “keep English?” rows</label>
+            <span class="settings-hint" id="ld-shown"></span>
+          </div>
+          <div class="loc-table-wrap ld-wrap">
+            <table class="mg-preview-table ld-table">
+              <thead><tr><th scope="col"><input type="checkbox" id="ld-all" aria-label="Select all shown rows"></th><th scope="col">Sheet · key</th><th scope="col">Status</th><th scope="col">English</th><th scope="col">DE</th><th scope="col">ES</th><th scope="col">NL</th><th scope="col">SV</th><th scope="col">FR</th><th scope="col">DA</th></tr></thead>
+              <tbody id="ld-rows"></tbody>
+            </table>
+          </div>
+          <details class="info-disclosure" id="ld-reports">
+            <summary><span>Reports: deleted keys, other-language edits, duplicate keys</span></summary>
+            <div class="info-disclosure-body" id="ld-reports-body"></div>
+          </details>
+          <div class="execution-footer ld-footer">
+            <span class="settings-hint" id="ld-selected"></span>
+            <button id="ld-translate" class="secondary-btn" type="button" title="Translate the selected rows' English (memory first, then the model or Claude Desktop)">Translate selected</button>
+            <button id="ld-keep" class="secondary-btn" type="button" title="Mark the selected rows as staying English for good (shared list)">Keep English</button>
+            <button id="ld-export" class="secondary-btn" type="button">Export .xlsx</button>
+            <button id="ld-undo" class="secondary-btn" type="button" hidden>Undo last write</button>
+            <button id="ld-write" class="primary-btn" type="button">Write to workbook…</button>
+            <button id="ld-commit" class="secondary-btn" type="button" title="Copies a commit message and opens the TortoiseSVN commit window">Open SVN commit</button>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- HELP VIEW -->

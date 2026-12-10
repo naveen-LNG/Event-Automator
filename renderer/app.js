@@ -5848,6 +5848,332 @@
       + `via ${parsed.provider === 'ollama' ? 'local Ollama' : 'Claude'}.`, 'console-log-success');
   });
 
+  // ---------------- Localization > Since last release ----------------
+  // loc_diff.py diffs the active workspace's working copy against a baseline revision;
+  // edits stay here until "Write to workbook" sends the selected rows' changed cells.
+  const LD_LANGS = ['DE', 'ES', 'NL', 'SV', 'FR', 'DA'];
+  const LD_CHIPS = [['needs', 'Needs work'], ['all', 'All'], ['new', 'New'], ['en_changed', 'English changed'],
+    ['stale', 'Stale'], ['placeholder', 'English placeholder'], ['gap', 'Empty cell'], ['tm', 'From memory'],
+    ['clone_stale', 'Check: copied'], ['keep_en', 'Keep English?'], ['shared', 'Shared key']];
+  const LD_BADGE = { new: 'loc-src-approved', en_changed: 'loc-src-generated', stale: 'loc-src-failed',
+    placeholder: 'loc-src-failed', gap: 'loc-src-failed', clone_stale: 'loc-src-generated', keep_en: 'loc-src-memory',
+    tm: 'loc-src-memory', shared: 'loc-src-generated', dup_key: 'loc-src-failed' };
+  const LD_LABEL = Object.fromEntries(LD_CHIPS.concat([['dup_key', 'Duplicate key']]));
+  const LD_MAX_SHOWN = 400;
+  let ld = null;                 // last scan result
+  let ldEdits = {};              // row id -> {lang: text}
+  let ldWarn = {};               // row id -> {lang: [warning]}
+  let ldSel = new Set();
+  let ldFilter = 'needs';
+  let ldLastWritten = 0;
+
+  $$('.loc-mode-btn').forEach(b => b.addEventListener('click', () => {
+    $$('.loc-mode-btn').forEach(x => x.setAttribute('aria-selected', String(x === b)));
+    $('#loc-paste-mode').hidden = b.dataset.mode !== 'paste';
+    $('#loc-diff-mode').hidden = b.dataset.mode !== 'diff';
+    if (b.dataset.mode === 'diff') { ldShowWhere(); ldRefreshUndo(); }
+  }));
+
+  async function ldShowWhere() {
+    const root = activeBranchRoot();
+    $('#ld-where').textContent = root
+      ? `Workspace: ${cfg.activeBranch} / ${cfg.activeWorkspace} — ${await window.api.resolveDesignPath(root, cfg.activeWorkspace)}`
+      : 'Set the branch path in Settings first.';
+  }
+
+  // Same normalisation as localization_translate.tidy, so translated rows map back by English.
+  function ldTidy(s) {
+    return String(s || '').replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ')
+      .split('\n').map(x => x.trim()).join('\n').trim();
+  }
+  const ldCell = (r, l) => { const e = ldEdits[r.id]; return e && l in e ? e[l] : (r.langs[l] || ''); };
+  const ldChanged = (r, l) => { const v = ldCell(r, l); return !!v && v !== (r.langs[l] || ''); };
+
+  function ldSetEdit(r, l, v) {
+    (ldEdits[r.id] = ldEdits[r.id] || {})[l] = v;
+  }
+
+  async function ldScan(base) {
+    const btn = $('#ld-scan');
+    btn.disabled = true; btn.textContent = 'Scanning…';
+    jobRunning(1);
+    const res = await window.api.locDiffScan({ base });
+    jobRunning(-1);
+    btn.disabled = false; btn.textContent = 'Scan';
+    const warn = $('#ld-warning');
+    warn.hidden = !(res.warning || res.error);
+    warn.textContent = res.error || res.warning || '';
+    if (res.log) ldFillBaselines(res);
+    if (!res.success || res.error) { toast(res.error || 'Scan failed — see the console.', 'error'); log(`Since last release: ${res.error}`, 'console-log-error'); return; }
+    ld = res;
+    ldEdits = {}; ldWarn = {};
+    ld.rows.forEach(r => { if (Object.keys(r.proposed || {}).length) ldEdits[r.id] = { ...r.proposed }; });
+    ldSel = new Set(ld.rows.filter(r => r.needs && !r.status.includes('keep_en')).map(r => r.id));
+    const events = [...new Set(ld.rows.map(r => r.event).filter(Boolean))].sort();
+    $('#ld-event').innerHTML = '<option value="">All events</option>' +
+      events.map(e => `<option>${escapeHtml(e)}</option>`).join('');
+    $('#ld-body').hidden = false;
+    const b = ld.baseline;
+    const ent = b.entry || {};
+    $('#ld-where').textContent = `${ld.design_path} — baseline r${b.rev} (${b.source}${ent.date ? `, ${ent.date} ${ent.author}` : ''}${ent.ticket ? `, MN04-${ent.ticket}` : ''}). `
+      + `Files saved: ${Object.entries(ld.mtimes || {}).map(([f, t]) => `${f} ${t.replace('T', ' ')}`).join(', ')}`;
+    ldRender();
+    ldRenderReports();
+    log(`Since last release: r${b.rev} → working copy, ${ld.rows.length} row(s), ${ld.counts.needs || 0} need work.`, 'console-log-success');
+  }
+
+  function ldFillBaselines(res) {
+    const sel = $('#ld-base');
+    const cur = res.baseline ? String(res.baseline.rev) : sel.value;
+    const autoRev = res.baseline ? res.baseline.auto_rev : null;
+    sel.innerHTML = `<option value="auto">Auto: previous release ticket${autoRev ? ` (r${autoRev})` : ''}</option>` +
+      (res.log || []).map(e => `<option value="${e.rev}">r${e.rev} · ${escapeHtml(e.date)} · ${escapeHtml(e.author)}`
+        + `${e.ticket ? ` · MN04-${e.ticket}` : ''} · ${escapeHtml(e.msg.slice(0, 60))}</option>`).join('');
+    sel.value = res.baseline && res.baseline.source === 'release ticket' ? 'auto' : cur;
+  }
+
+  function ldVisible() {
+    const ev = $('#ld-event').value, q = $('#ld-find').value.trim().toLowerCase();
+    const hideKeep = $('#ld-hide-keep').checked && ldFilter !== 'keep_en';
+    return ld.rows.filter(r =>
+      (ldFilter === 'all' || (ldFilter === 'needs' ? r.needs : r.status.includes(ldFilter)))
+      && (!ev || r.event === ev)
+      && !(hideKeep && r.status.includes('keep_en'))
+      && (!q || r.key.toLowerCase().includes(q) || r.en.toLowerCase().includes(q)));
+  }
+
+  function ldRender() {
+    const c = ld.counts || {};
+    $('#ld-chips').innerHTML = LD_CHIPS.map(([k, label]) => {
+      const n = k === 'all' ? ld.rows.length : (c[k] || 0);
+      return `<button type="button" class="ld-chip" data-f="${k}" aria-pressed="${ldFilter === k}">${escapeHtml(label)} <b>${n}</b></button>`;
+    }).join('');
+    const rows = ldVisible();
+    const shown = rows.slice(0, LD_MAX_SHOWN);
+    $('#ld-shown').textContent = rows.length > LD_MAX_SHOWN
+      ? `Showing ${LD_MAX_SHOWN} of ${rows.length} — narrow the filter to see the rest.` : `${rows.length} row(s)`;
+    $('#ld-rows').innerHTML = shown.map(r => {
+      const badges = r.status.map(s => `<span class="loc-src ${LD_BADGE[s] || ''}">${escapeHtml(LD_LABEL[s] || s)}</span>`).join(' ');
+      const en = (r.old_en ? `<del class="ld-old">${escapeHtml(r.old_en)}</del><br>` : '') + escapeHtml(r.en);
+      const cells = LD_LANGS.map(l => {
+        const w = (ldWarn[r.id] || {})[l] || [];
+        return `<td><textarea class="ld-cell${ldChanged(r, l) ? ' ld-edited' : ''}${w.length ? ' ld-warned' : ''}" data-lang="${l}" rows="2" `
+          + `aria-label="${l} for ${escapeHtml(r.key)}"${w.length ? ` title="${escapeHtml(w.join('; '))}"` : ''}>${escapeHtml(ldCell(r, l))}</textarea></td>`;
+      }).join('');
+      return `<tr data-id="${escapeHtml(r.id)}"><td><input type="checkbox" class="ld-sel" aria-label="Select ${escapeHtml(r.key)}"${ldSel.has(r.id) ? ' checked' : ''}></td>`
+        + `<td class="mono ld-key">${escapeHtml(r.sheet)}<br>${escapeHtml(r.key)}</td><td class="ld-status">${badges}</td><td class="ld-en">${en}</td>${cells}</tr>`;
+    }).join('') || '<tr><td colspan="10" class="settings-hint">Nothing in this filter.</td></tr>';
+    $('#ld-all').checked = shown.length > 0 && shown.every(r => ldSel.has(r.id));
+    ldUpdateFooter();
+  }
+
+  function ldEditsToWrite() {
+    const out = [];
+    ld.rows.filter(r => ldSel.has(r.id)).forEach(r => LD_LANGS.forEach(l => {
+      if (ldChanged(r, l)) out.push({ file: r.file, sheet: r.sheet, key: r.key, lang: l, expect: r.langs[l] || null, value: ldCell(r, l) });
+    }));
+    return out;
+  }
+
+  function ldUpdateFooter() {
+    const n = ldEditsToWrite().length;
+    $('#ld-selected').textContent = `${ldSel.size} row(s) selected · ${n} cell(s) to write`;
+    $('#ld-write').disabled = n === 0;
+  }
+
+  function ldRenderReports() {
+    const rep = ld.reports || {};
+    const list = (title, items, fmt) => items && items.length
+      ? `<p class="settings-hint"><strong>${escapeHtml(title)} (${items.length})</strong></p><ul class="ld-report">${items.slice(0, 50).map(i => `<li>${escapeHtml(fmt(i))}</li>`).join('')}${items.length > 50 ? '<li>…</li>' : ''}</ul>` : '';
+    $('#ld-reports-body').innerHTML =
+      list('Deleted keys', rep.deleted, i => `${i.sheet} · ${i.key} — ${i.en || ''}`)
+      + list('Other languages edited, English unchanged', rep.lang_only, i => `${i.sheet} · ${i.key}: ${i.langs.join(' ')}${i.accents_lost.length ? ` — accents LOST in ${i.accents_lost.join(' ')}` : ''}`)
+      + list('Moved between sheets', rep.moved, i => `${i.key}: ${i.from} → ${i.sheet}`)
+      + list('Duplicate keys in live sheets', (rep.dup_keys || []).filter(d => d.live), i => `${i.sheet} · ${i.key}`)
+      || '<p class="settings-hint">Nothing to report.</p>';
+  }
+
+  $('#ld-scan').addEventListener('click', () => ldScan($('#ld-base').value));
+  $('#ld-chips').addEventListener('click', e => {
+    const b = e.target.closest('.ld-chip'); if (!b) return;
+    ldFilter = b.dataset.f; ldRender();
+  });
+  ['#ld-event', '#ld-hide-keep'].forEach(s => $(s).addEventListener('change', () => ld && ldRender()));
+  $('#ld-find').addEventListener('input', () => ld && ldRender());
+  $('#ld-all').addEventListener('change', e => {
+    ldVisible().slice(0, LD_MAX_SHOWN).forEach(r => e.target.checked ? ldSel.add(r.id) : ldSel.delete(r.id));
+    ldRender();
+  });
+  const ldRowOf = el => { const tr = el.closest('tr[data-id]'); return tr && ld.rows.find(r => r.id === tr.dataset.id); };
+  $('#ld-rows').addEventListener('change', e => {
+    if (!e.target.classList.contains('ld-sel')) return;
+    const r = ldRowOf(e.target);
+    if (r) { e.target.checked ? ldSel.add(r.id) : ldSel.delete(r.id); ldUpdateFooter(); }
+  });
+  $('#ld-rows').addEventListener('input', e => {
+    if (!e.target.classList.contains('ld-cell')) return;
+    const r = ldRowOf(e.target);
+    if (!r) return;
+    ldSetEdit(r, e.target.dataset.lang, e.target.value);
+    e.target.classList.toggle('ld-edited', ldChanged(r, e.target.dataset.lang));
+    ldSel.add(r.id);
+    const box = e.target.closest('tr').querySelector('.ld-sel'); if (box) box.checked = true;
+    ldUpdateFooter();
+  });
+
+  // Fill edits from a translate result ({rows: [{en, targets: {lang: {text, source, warnings}}}]}).
+  function ldApplyTranslations(result, rows) {
+    const byEn = new Map((result.rows || []).map(t => [ldTidy(t.en), t.targets || {}]));
+    let filled = 0;
+    rows.forEach(r => {
+      const t = byEn.get(ldTidy(r.en));
+      if (!t) return;
+      LD_LANGS.forEach(l => {
+        const c = t[l];
+        if (!c || !c.text || c.source === 'failed') return;
+        ldSetEdit(r, l, c.text); filled++;
+        if (c.warnings && c.warnings.length) (ldWarn[r.id] = ldWarn[r.id] || {})[l] = c.warnings;
+      });
+    });
+    return filled;
+  }
+
+  $('#ld-translate').addEventListener('click', async () => {
+    if (!ld) return;
+    const rows = ld.rows.filter(r => ldSel.has(r.id) && !r.status.includes('keep_en'));
+    const strings = [...new Set(rows.map(r => r.en))];
+    if (!strings.length) { toast('Select rows to translate first.', 'error'); return; }
+    const btn = $('#ld-translate');
+    btn.disabled = true; btn.textContent = 'Translating…';
+    jobRunning(1);
+    const res = await window.api.locTranslate({ strings, languages: LD_LANGS });
+    jobRunning(-1);
+    btn.disabled = false; btn.textContent = 'Translate selected';
+    let parsed = null;
+    try { parsed = JSON.parse(res.stdout); } catch (e) { /* reported below */ }
+    if (!res.success || !parsed || parsed.error) {
+      toast((parsed && parsed.error) || 'Translation failed — see the console.', 'error');
+      log(`Translate selected failed: ${(parsed && parsed.error) || res.output}`, 'console-log-error');
+      return;
+    }
+    const filled = ldApplyTranslations(parsed, rows);
+    ldRender();
+    const c = parsed.counts || {};
+    log(`Translate selected: ${filled} cell(s) filled — ${c.approved || 0} approved, ${c.memory || 0} shipped, ${c.generated || 0} generated.`, 'console-log-success');
+    if (!parsed.provider_error) { toast(`${filled} cell(s) filled. Review, then Write to workbook.`, 'success'); return; }
+    // No model here: the rest goes to Claude Desktop, same as the Paste tab.
+    const missing = [...new Set(rows.filter(r => LD_LANGS.some(l => !ldCell(r, l) || ldCell(r, l) === r.en)).map(r => r.en))];
+    if (!missing.length) return;
+    const queued = await window.api.locQueue({ strings: missing, languages: LD_LANGS });
+    if (!queued.success) { toast(queued.output, 'error'); return; }
+    copyText('Do the pending localization batch.', 'Trigger phrase');
+    await window.api.locOpenClaudeDesktop();
+    toast(`No model configured: ${missing.length} string(s) sent to Claude Desktop. Paste the phrase there; this table fills in when it comes back.`, 'info');
+    const started = Date.now();
+    const poll = async () => {
+      const r = await window.api.locQueueResult({ jobId: queued.jobId });
+      if (r.success && r.ready) {
+        const n = ldApplyTranslations(r.result, rows);
+        ldRender();
+        toast(`Claude Desktop filled ${n} cell(s). Review, then Write to workbook.`, 'success');
+        return;
+      }
+      if (Date.now() - started < LOC_POLL_LIMIT_MS) setTimeout(poll, locPollDelay(Date.now() - started));
+    };
+    setTimeout(poll, locPollDelay(0));
+  });
+
+  $('#ld-keep').addEventListener('click', async () => {
+    if (!ld) return;
+    const keys = ld.rows.filter(r => ldSel.has(r.id)).map(r => r.key);
+    if (!keys.length) { toast('Select rows first.', 'error'); return; }
+    if (!await confirmDialog(`Mark ${keys.length} key(s) as staying English in every language? The list is shared with every designer (Localization/keep_english.json).`, 'Keep English')) return;
+    const res = await window.api.locKeepEnglish({ keys });
+    if (!res.success) { toast('Could not save the list.', 'error'); return; }
+    toast(`${keys.length} key(s) kept English.`, 'success');
+    ldScan($('#ld-base').value);
+  });
+
+  $('#ld-export').addEventListener('click', async () => {
+    if (!ld) return;
+    const rows = ldVisible().map(r => ({ ...r, edit: Object.fromEntries(LD_LANGS.filter(l => ldChanged(r, l)).map(l => [l, ldCell(r, l)])) }));
+    if (!rows.length) { toast('Nothing in this filter to export.', 'error'); return; }
+    const res = await window.api.locDiffExport({ rows, suggestedName: `localization_since_r${ld.baseline.rev}.xlsx` });
+    if (res.canceled) return;
+    if (!res.success || res.error || res.rows !== res.expected || (res.mismatches || []).length) {
+      toast(`Export problem: ${res.error || `${res.rows}/${res.expected} rows`}`, 'error'); return;
+    }
+    toast(`Exported ${res.rows} row(s), one per table row, in table order.`, 'success');
+    log(`Exported ${res.rows} row(s) to ${res.path}`, 'console-log-success');
+  });
+
+  async function ldRefreshUndo() {
+    const r = await window.api.locDiffHasUndo();
+    $('#ld-undo').hidden = !(r.success && r.undo);
+    if (r.undo) $('#ld-undo').title = `Restore the ${r.count} cell(s) written at ${r.stamp}`;
+  }
+
+  async function ldWriteWithLock(call, files) {
+    let res = await call();
+    if (res.read_only && res.read_only.length) {
+      if (!await confirmDialog(`${res.read_only.join(', ')} ${res.read_only.length > 1 ? 'are' : 'is'} read-only (svn needs-lock). Take the SVN lock now? Other designers cannot commit ${res.read_only.length > 1 ? 'them' : 'it'} until you commit or release it.`, 'Lock')) return null;
+      if (!ld) { toast('Scan first, so the tool knows which workspace to lock.', 'error'); return null; }
+      const lock = await window.api.svnLock({ designPath: ld.design_path, files: res.read_only });
+      if (!lock.success) { toast('svn lock failed — see the console.', 'error'); log(lock.output, 'console-log-error'); return null; }
+      log(lock.output, 'console-log-line');
+      res = await call();
+    }
+    return res;
+  }
+
+  $('#ld-write').addEventListener('click', async () => {
+    if (!ld) return;
+    const edits = ldEditsToWrite();
+    if (!edits.length) { toast('No changed cells in the selected rows.', 'error'); return; }
+    const rowsN = new Set(edits.map(e => e.key)).size;
+    const files = [...new Set(edits.map(e => e.file))];
+    if (!await confirmDialog(`Write ${edits.length} cell(s) in ${rowsN} row(s) into ${files.join(' and ')} (${ld.design_path})? Only the language cells change. Close the workbook in Excel first. A backup is kept and Undo restores the cells.`, 'Write')) return;
+    const btn = $('#ld-write');
+    btn.disabled = true; btn.textContent = 'Writing…';
+    jobRunning(1);
+    const res = await ldWriteWithLock(() => window.api.locDiffWrite({ edits }), files);
+    jobRunning(-1);
+    btn.disabled = false; btn.textContent = 'Write to workbook…';
+    if (!res) return;
+    if (!res.success || res.error) { toast(res.error || 'Write failed — see the console.', 'error'); log(`Write failed: ${res.error}`, 'console-log-error'); return; }
+    (res.skipped || []).forEach(s => log(`Skipped ${s.sheet} · ${s.key} · ${s.lang}: ${s.why}${s.now !== undefined ? ` (now: ${s.now})` : ''}`, 'console-log-line'));
+    if ((res.verify_failed || []).length || res.other_cells_changed_count) {
+      toast(`Written, but verification found ${res.verify_failed.length} wrong cell(s) and ${res.other_cells_changed_count} other change(s). Use Undo; details in the console.`, 'error');
+      log(`Verify: ${JSON.stringify(res.verify_failed).slice(0, 800)} · journal ${res.journal}`, 'console-log-error');
+    } else {
+      toast(`Wrote ${res.written} cell(s), verified. ${(res.skipped || []).length ? `${res.skipped.length} skipped (console).` : ''}`, 'success');
+    }
+    ldLastWritten = new Set(edits.map(e => e.key)).size;
+    log(`Wrote ${res.written} cell(s); backup and journal in ${res.journal}`, 'console-log-success');
+    await ldRefreshUndo();
+    ldScan($('#ld-base').value);
+  });
+
+  $('#ld-undo').addEventListener('click', async () => {
+    if (!await confirmDialog('Restore the cells from the last write? Cells changed since then are left alone.', 'Undo write', true)) return;
+    const res = await ldWriteWithLock(() => window.api.locDiffUndo(), []);
+    if (!res) return;
+    if (!res.success || res.error) { toast(res.error || 'Undo failed.', 'error'); return; }
+    toast(`Restored ${res.restored} cell(s).`, 'success');
+    (res.skipped || []).forEach(s => log(`Undo skipped ${s.sheet} · ${s.key} · ${s.lang}: ${s.why}`, 'console-log-line'));
+    await ldRefreshUndo();
+    if (ld) ldScan($('#ld-base').value);
+  });
+
+  $('#ld-commit').addEventListener('click', async () => {
+    if (!ld) return;
+    const ev = $('#ld-event').value || [...new Set(ld.rows.filter(r => ldSel.has(r.id)).map(r => r.event).filter(Boolean))].join('/') || 'Localization';
+    const msg = `refs #MN04-${ld.current_ticket || '?'} [LNG] ${ev}: translations for ${ldLastWritten || ldSel.size} key(s) (DE ES NL SV FR DA), baseline r${ld.baseline.rev}`;
+    await copyText(msg, 'Commit message');
+    const res = await window.api.svnCommitDialog({ designPath: ld.design_path });
+    if (!res.success) toast(res.output, 'error');
+  });
+
   async function init() {
     const data = await window.api.getConfig();
     cfg = data.cfg;

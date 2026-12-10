@@ -93,6 +93,12 @@ contextBridge.exposeInMainWorld('api', {
   locQueueResult: (params) => ipcRenderer.invoke('loc:queueResult', params),
   locOpenClaudeDesktop: () => ipcRenderer.invoke('loc:openClaudeDesktop'),
   locExportXlsx: (params) => ipcRenderer.invoke('loc:exportXlsx', params),
+  locDiffScan: (params) => ipcRenderer.invoke('loc:diffScan', params),
+  locDiffExport: (params) => ipcRenderer.invoke('loc:diffExport', params),
+  locDiffWrite: (params) => ipcRenderer.invoke('loc:diffWrite', params),
+  locDiffUndo: () => ipcRenderer.invoke('loc:diffUndo'),
+  locDiffHasUndo: () => ipcRenderer.invoke('loc:diffHasUndo'),
+  locKeepEnglish: (params) => ipcRenderer.invoke('loc:keepEnglish', params),
   locLatestResult: (params) => ipcRenderer.invoke('loc:latestResult', params),
   onLocProgress: (cb) => ipcRenderer.on('loc:progress', (evt, p) => cb(p)),
 

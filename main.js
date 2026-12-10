@@ -2230,6 +2230,69 @@ ipcMain.handle('loc:exportXlsx', async (evt, { rows, languages, suggestedName })
   return res;
 });
 
+// ---- Localization > Since last release (loc_diff.py) ----
+// Diffs the ACTIVE workspace's working copy (uncommitted edits included) against a baseline
+// revision, unlike the translation memory, which is pinned to WorkSpcae3.
+function activeLocDesignPath() {
+  const cfg = loadConfig();
+  const root = (cfg.branchPaths || {})[cfg.activeBranch || 'trunk'] || '';
+  return root ? resolveDesignPath(root, cfg.activeWorkspace || 'WorkSpcae3') : '';
+}
+
+function locDiffDirs() {
+  const base = path.join(app.getPath('userData'), 'loc-diff');
+  return { cache: path.join(base, 'cache'), state: path.join(base, 'baselines.json'), journal: path.join(base, 'writes') };
+}
+
+async function runLocDiff(scriptId, payload) {
+  const tmp = tempJsonFile(scriptId);
+  fs.writeFileSync(tmp, JSON.stringify(payload), 'utf-8');
+  const res = await runPythonAndScrub(scriptId, tmp);
+  try { return { success: true, ...JSON.parse(res.stdout.trim().split(/\r?\n/).pop()) }; }
+  catch (e) { return { success: false, error: res.output || e.message }; }
+}
+
+ipcMain.handle('loc:diffScan', async (evt, { base } = {}) => {
+  const design = activeLocDesignPath();
+  if (!design || !fs.existsSync(path.join(design, 'localization.xlsx')))
+    return { success: false, error: `localization.xlsx not found in the active workspace (${design || 'branch path not set'}).` };
+  const d = locDiffDirs();
+  return runLocDiff('loc_diff', { design_path: design, cache_dir: d.cache, state_path: d.state,
+    base: base || null, corrections_root: localizationDataRoot() });
+});
+
+ipcMain.handle('loc:diffExport', async (evt, { rows, suggestedName }) => {
+  const picked = await dialog.showSaveDialog({
+    title: 'Export changed localization rows',
+    defaultPath: path.join(app.getPath('downloads'), suggestedName || 'localization_since_release.xlsx'),
+    filters: [{ name: 'Excel Workbook', extensions: ['xlsx'] }]
+  });
+  if (picked.canceled || !picked.filePath) return { success: true, canceled: true };
+  return runLocDiff('loc_diff_export', { rows, out_path: picked.filePath });
+});
+
+ipcMain.handle('loc:diffWrite', async (evt, { edits }) => {
+  const design = activeLocDesignPath();
+  return runLocDiff('loc_diff_write', { design_path: design, edits, journal_root: locDiffDirs().journal });
+});
+
+ipcMain.handle('loc:diffUndo', async () =>
+  runLocDiff('loc_diff_undo', { design_path: activeLocDesignPath(), journal_root: locDiffDirs().journal }));
+
+ipcMain.handle('loc:diffHasUndo', async () =>
+  runLocDiff('loc_diff_has_undo', { design_path: activeLocDesignPath(), journal_root: locDiffDirs().journal }));
+
+// Keys confirmed to stay English (names, brand lines); shared with every designer via the Localization folder.
+ipcMain.handle('loc:keepEnglish', async (evt, { keys }) => {
+  const file = path.join(localizationDataRoot(), 'keep_english.json');
+  let cur = { keys: [] };
+  try { cur = JSON.parse(fs.readFileSync(file, 'utf-8').replace(/^\uFEFF/, '')); } catch (e) { /* first use */ }
+  const all = [...new Set([...(cur.keys || []), ...(keys || []).map(String)])].sort();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ keys: all }, null, 1), 'utf-8');
+  return { success: true, count: all.length };
+});
+
 ipcMain.handle('loc:openClaudeDesktop', async () => {
   // claude://claude just brings the app up. There is no route that can carry
   // the prompt, which is exactly why the user still has to send one message.

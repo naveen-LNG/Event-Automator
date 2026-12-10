@@ -2278,6 +2278,32 @@ kbd { font-family: var(--font-mono, monospace); font-size: 12px; padding: 1px 6p
 .toast-count { font-weight: 700; margin-left: 4px; }
 #confirm-dialog .dialog-title { text-transform: none; letter-spacing: 0; font-size: 18px; }
 #commit-results { margin: 16px 0; }   /* air around the empty state */
+/* Localization > Since last release */
+.loc-mode { display: flex; gap: 4px; margin: 0 0 12px; }
+.loc-mode-btn { background: var(--card-2); color: var(--fg-muted); border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; cursor: pointer; font: inherit; }
+.loc-mode-btn[aria-selected="true"] { background: var(--accent-glow); color: var(--fg); border-color: var(--accent-1); }
+.ld-base-row { display: flex; gap: 8px; align-items: center; flex: 1; }
+.ld-base-row select { flex: 1; min-width: 0; }
+.ld-warn { color: var(--warn); }
+.ld-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.ld-chip { border: 1px solid var(--line); background: transparent; color: var(--fg-muted); border-radius: 14px; padding: 3px 10px; cursor: pointer; font: inherit; font-size: 12px; }
+.ld-chip[aria-pressed="true"] { background: var(--accent-glow); color: var(--fg); border-color: var(--accent-1); }
+.ld-filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 8px; font-size: 12px; }
+.ld-filters label { display: flex; gap: 6px; align-items: center; }
+.ld-check input, .ld-sel { accent-color: var(--accent-1); cursor: pointer; }
+.ld-wrap { max-height: 60vh; overflow: auto; }
+.ld-table td { vertical-align: top; }
+.ld-key { font-size: 11px; white-space: nowrap; }
+.ld-status .loc-src { display: inline-block; margin: 0 2px 2px 0; }
+.ld-en { min-width: 180px; max-width: 280px; }
+.ld-old { color: var(--fg-faint); }
+.ld-cell { width: 150px; min-height: 40px; font: inherit; font-size: 12px; resize: vertical; background: transparent; color: inherit; border: 1px solid transparent; border-radius: 4px; padding: 3px; }
+.ld-cell:hover, .ld-cell:focus { border-color: var(--line-hot); }
+.ld-cell.ld-edited { border-color: var(--good); background: rgba(61, 220, 151, 0.08); }
+.ld-cell.ld-warned { border-color: var(--warn); }
+.ld-report { margin: 0 0 8px 18px; font-size: 12px; }
+.ld-footer { flex-wrap: wrap; position: sticky; bottom: 0; }
+
 [hidden] { display: none !important; }   /* hidden always wins */
 
 /* ---- fix pass 6 ---------------------------------------------------------- */
