@@ -3,6 +3,8 @@
   let branchKeys = [];
   let workspaces = [];
   let defaults = {};
+  let customBranches = [];
+  let branchProblems = {};
   let pipelineSteps = [];
   let stepStatus = []; // 'pending' | 'running' | 'success' | 'error'
   let cachedMinigames = null;
@@ -514,6 +516,7 @@
         cfg.branchPaths[key] = input.value.trim();
         await window.api.saveConfig({ branchPaths: cfg.branchPaths });
         if (key === cfg.activeBranch) { await refreshContext(); await refreshSettingsResolvedPath(); }
+        await reloadBranches();
       });
 
       const browseBtn = document.createElement('button');
@@ -526,14 +529,64 @@
           cfg.branchPaths[key] = picked;
           await window.api.saveConfig({ branchPaths: cfg.branchPaths });
           if (key === cfg.activeBranch) { await refreshContext(); await refreshSettingsResolvedPath(); }
+          await reloadBranches();
         }
       });
 
       row.appendChild(label);
       row.appendChild(input);
       row.appendChild(browseBtn);
+      if (customBranches.includes(key)) {
+        const rm = document.createElement('button');
+        rm.className = 'danger-btn';
+        rm.textContent = 'Remove';
+        rm.setAttribute('aria-label', `Remove branch ${key}`);
+        rm.addEventListener('click', async () => {
+          if (!await confirmDialog(`Remove branch ${key} from this app?\n\nOnly the app setting goes; the checkout on disk is not touched.`, 'Remove', true)) return;
+          const res = await window.api.removeBranch(key);
+          if (!res.ok) { toast(res.error, 'error'); return; }
+          await reloadBranches();
+          if (res.activeBranch !== cfg.activeBranch) await setActiveBranch(res.activeBranch);
+        });
+        row.appendChild(rm);
+      }
+      const problem = branchProblems[key];
+      if (problem && (cfg.branchPaths || {})[key]) {
+        const warn = document.createElement('div');
+        warn.className = 'branch-warn';
+        warn.setAttribute('role', 'status');
+        warn.textContent = `⚠ ${problem}. Left out of the cross-branch ID checks.`;
+        row.appendChild(warn);
+      }
       container.appendChild(row);
     });
+  }
+
+  // Add a branch: name = the SVN folder under branches/, path = its local checkout.
+  $('#branch-add-browse').addEventListener('click', async () => {
+    const picked = await window.api.browseFolder($('#branch-add-path').value || defaults.Misc || '');
+    if (picked) $('#branch-add-path').value = picked;
+  });
+  $('#branch-add-btn').addEventListener('click', async () => {
+    const name = $('#branch-add-name').value.trim();
+    const res = await window.api.addBranch(name, $('#branch-add-path').value.trim());
+    if (!res.ok) { toast(res.error, 'error'); return; }
+    toast(`Branch ${name} added.`, 'success');
+    $('#branch-add-name').value = $('#branch-add-path').value = '';
+    await reloadBranches();
+  });
+
+  // Re-read the branch list after add/remove; keeps the active selection.
+  async function reloadBranches() {
+    const data = await window.api.getConfig();
+    cfg = data.cfg;
+    branchKeys = data.branchKeys;
+    customBranches = data.customBranches || [];
+    branchProblems = data.branchProblems || {};
+    workspaces = data.workspaces;
+    defaults = data.defaults;
+    populateBranchWorkspaceSelects();
+    renderBranchPathRows();
   }
 
   // Chapter Update tool paths. Folder pickers, persisted in config.
@@ -6178,6 +6231,8 @@
     const data = await window.api.getConfig();
     cfg = data.cfg;
     branchKeys = data.branchKeys;
+    customBranches = data.customBranches || [];
+    branchProblems = data.branchProblems || {};
     workspaces = data.workspaces;
     defaults = data.defaults;
     pipelineSteps = data.pipelineSteps;

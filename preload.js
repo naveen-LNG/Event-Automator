@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('api', {
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (partial) => ipcRenderer.invoke('config:save', partial),
+  addBranch: (name, root) => ipcRenderer.invoke('branch:add', { name, root }),
+  removeBranch: (name) => ipcRenderer.invoke('branch:remove', name),
   browseFolder: (startPath) => ipcRenderer.invoke('dialog:browseFolder', startPath),
   browseFile: (opts) => ipcRenderer.invoke('dialog:browseFile', opts),
   validatePath: (p) => ipcRenderer.invoke('path:validate', p),

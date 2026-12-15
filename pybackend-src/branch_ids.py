@@ -281,6 +281,15 @@ def _selfcheck():
         assert next_event_id(mine, "2026-12-15")["highest_in"] == "Feature / WorkSpcae_NE"
         assert next_event_id(mine, "2027-02-01")["next_id"] == "20270201"
         assert next_event_id(mine)["next_id"] == "20270102"                          # month of the highest ID
+        # A user-added 4th branch counts like the built-ins; one not checked out is skipped.
+        live = ws_dir("liveops1", [[100, "a"], [150, "z"]])
+        events(live, [20270105])
+        os.environ[ENV] = json.dumps({"Mine": mine, "Feature / WorkSpcae_NE": feat, "LiveOps1 / WorkSpcae3": live,
+                                      "QE / WorkSpcae3": os.path.join(tmp, "not_checked_out", "design")})
+        assert set(design_dirs()) == {"Feature / WorkSpcae_NE", "LiveOps1 / WorkSpcae3"}
+        assert next_event_id(mine)["next_id"] == "20270106"
+        assert next_event_id(mine)["highest_in"] == "LiveOps1 / WorkSpcae3"
+        assert bump(102, "item.xlsx", "item", 1, "ID", lo=100, hi=200) == 151
         os.environ[ENV] = ""
         print("branch_ids selfcheck OK")
     finally:

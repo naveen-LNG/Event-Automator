@@ -20,8 +20,33 @@ const PYTHON_EXE = path.join(PYBACKEND_DIR, 'python.exe');
 const PYBACKEND_SCRIPT = path.join(PYBACKEND_DIR, 'pybackend_cli.py');
 const PYBACKEND_CWD = PYBACKEND_DIR;
 
-const BRANCH_KEYS = ['trunk', 'Misc', 'Feature'];
+// Built-in branches; any other branch the user adds lives only in config.json branchPaths.
+const DEFAULT_BRANCH_KEYS = ['trunk', 'Misc', 'Feature'];
 const WORKSPACES = ['WorkSpcae_Design', 'WorkSpcae_NE', 'WorkSpcae_FC', 'WorkSpcae3'];
+
+function branchKeys(cfg) {
+  const extra = Object.keys((cfg && cfg.branchPaths) || {}).filter(k => !DEFAULT_BRANCH_KEYS.includes(k));
+  return DEFAULT_BRANCH_KEYS.concat(extra);
+}
+
+// Known workspaces plus any other WorkSpcae* folder this branch has.
+function branchWorkspaces(root) {
+  let found = [];
+  try {
+    found = fs.readdirSync(path.join(root, 'design', 'DesignData'), { withFileTypes: true })
+      .filter(d => d.isDirectory() && /^WorkSpcae/i.test(d.name)).map(d => d.name);
+  } catch (e) { /* missing checkout */ }
+  return WORKSPACES.concat(found.filter(w => !WORKSPACES.includes(w)));
+}
+
+// Why a configured branch can't be used, or null.
+function branchSetupProblem(root) {
+  if (!root) return 'No folder set';
+  const p = branchRootProblem(root);
+  if (p) return p;
+  if (!fs.existsSync(path.join(root, 'design', 'DesignData'))) return `No design\\DesignData in ${root}`;
+  return null;
+}
 
 // Ideation reference data lives alongside the app, not per-branch — it's
 // cross-branch design knowledge (past events' art requirements, feedback,
@@ -100,14 +125,10 @@ const PIPELINE_STEPS = [
 
 // Guessed repo root: this app lives at <repoRoot>/tools/EventAutomationDesktop
 const GUESSED_REPO_ROOT = path.resolve(__dirname, '..', '..');
-const DEFAULT_BRANCH_SUBPATH = {
-  trunk: 'trunk',
-  Misc: path.join('branches', 'Misc'),
-  Feature: path.join('branches', 'Feature')
-};
-
 function defaultBranchPath(branchKey) {
-  return path.join(GUESSED_REPO_ROOT, DEFAULT_BRANCH_SUBPATH[branchKey]);
+  return branchKey === 'trunk'
+    ? path.join(GUESSED_REPO_ROOT, 'trunk')
+    : path.join(GUESSED_REPO_ROOT, 'branches', branchKey);
 }
 
 // ---- Config persistence (per-user, in userData) ----
@@ -163,7 +184,7 @@ function loadConfig() {
   // Auto-fill a branch path only if unset AND the guessed default actually exists on
   // this machine — otherwise leave it blank so the UI shows the default as a placeholder
   // hint and the user must Browse to their real checkout.
-  for (const key of BRANCH_KEYS) {
+  for (const key of DEFAULT_BRANCH_KEYS) {
     if (!cfg.branchPaths[key]) {
       const guess = defaultBranchPath(key);
       if (fs.existsSync(guess)) {
@@ -187,14 +208,19 @@ function loadConfig() {
 // Every configured branch x workspace design folder, inherited by every Python child process
 // (branch_ids.py), so new IDs continue after the highest ID ANY branch already uses and parallel
 // event reopens don't clash when merged to trunk.
-function publishDesignDirs(cfg) {
+// Branches that aren't checked out are skipped here (and flagged in Settings).
+function allDesignDirs(cfg) {
   const dirs = {};
-  for (const key of BRANCH_KEYS) {
+  for (const key of branchKeys(cfg)) {
     const root = (cfg.branchPaths || {})[key];
-    if (!root) continue;
-    for (const ws of WORKSPACES) dirs[`${key} / ${ws}`] = resolveDesignPath(root, ws);
+    if (branchSetupProblem(root)) continue;
+    for (const ws of branchWorkspaces(root)) dirs[`${key} / ${ws}`] = resolveDesignPath(root, ws);
   }
-  process.env.EA_ALL_DESIGN_DIRS = JSON.stringify(dirs);
+  return dirs;
+}
+
+function publishDesignDirs(cfg) {
+  process.env.EA_ALL_DESIGN_DIRS = JSON.stringify(allDesignDirs(cfg));
 }
 
 function saveConfig(partial) {
@@ -470,16 +496,41 @@ app.on('window-all-closed', () => {
 
 ipcMain.handle('config:get', () => {
   const cfg = loadConfig();
+  const keys = branchKeys(cfg);
   return {
     cfg,
-    branchKeys: BRANCH_KEYS,
-    workspaces: WORKSPACES,
-    defaults: Object.fromEntries(BRANCH_KEYS.map(k => [k, defaultBranchPath(k)])),
+    branchKeys: keys,
+    customBranches: keys.filter(k => !DEFAULT_BRANCH_KEYS.includes(k)),
+    branchProblems: Object.fromEntries(keys.map(k => [k, branchSetupProblem(cfg.branchPaths[k])])),
+    workspaces: [...new Set([].concat(...keys.map(k => branchWorkspaces(cfg.branchPaths[k] || ''))))],
+    defaults: Object.fromEntries(keys.map(k => [k, defaultBranchPath(k)])),
     pipelineSteps: PIPELINE_STEPS
   };
 });
 
 ipcMain.handle('config:save', (evt, partial) => saveConfig(partial));
+
+ipcMain.handle('branch:add', (evt, { name, root }) => {
+  name = String(name || '').trim();
+  if (!/^[A-Za-z0-9_.-]+$/.test(name)) return { ok: false, error: 'Branch name: letters, digits, _ . - only (the SVN folder name, e.g. LiveOps1).' };
+  const cfg = loadConfig();
+  if (branchKeys(cfg).some(k => k.toLowerCase() === name.toLowerCase())) return { ok: false, error: `Branch '${name}' already exists.` };
+  const problem = branchSetupProblem(root);
+  if (problem) return { ok: false, error: problem };
+  saveConfig({ branchPaths: { [name]: root } });
+  return { ok: true };
+});
+
+// Custom branches only; saveConfig merges branchPaths, so delete on the file directly.
+ipcMain.handle('branch:remove', (evt, name) => {
+  if (DEFAULT_BRANCH_KEYS.includes(name)) return { ok: false, error: `${name} is built in and can't be removed.` };
+  const cfg = loadConfig();
+  delete cfg.branchPaths[name];
+  if (cfg.activeBranch === name) cfg.activeBranch = 'trunk';
+  fs.writeFileSync(configPath(), JSON.stringify(cfg, null, 2), 'utf-8');
+  publishDesignDirs(cfg);
+  return { ok: true, activeBranch: cfg.activeBranch };
+});
 // Title bar follows the app theme.
 ipcMain.handle('ui:setTheme', (evt, t) => {
   nativeTheme.themeSource = ['light', 'dark', 'system'].includes(t) ? t : 'dark';
@@ -804,14 +855,7 @@ ipcMain.handle('endlesstreasure:commit', payloadWriter('update_endless_treasure'
 // Every configured branch × workspace, labelled for the batch usage table. The next
 // batch avoids anything used in any of them, not just this workspace.
 function allQuizDesignDirs() {
-  const cfg = loadConfig();
-  const dirs = {};
-  for (const key of BRANCH_KEYS) {
-    const root = cfg.branchPaths[key];
-    if (!root) continue;
-    for (const ws of WORKSPACES) dirs[`${key} / ${ws}`] = resolveDesignPath(root, ws);
-  }
-  return dirs;
+  return allDesignDirs(loadConfig());
 }
 
 // questionsSource: '' = next unused batch, else a pool module like 'trivia_questions_batch_03'.

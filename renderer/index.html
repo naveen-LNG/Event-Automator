@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Event Automator (Standalone)</title>
-<link rel="stylesheet" href="style.css?v=49" />
+<link rel="stylesheet" href="style.css?v=50" />
 <link rel="stylesheet" href="theme-light.css?v=5" />
 </head>
 <body>
@@ -1415,7 +1415,7 @@
       <div class="stacked-card">
         <h2 class="card-title">Terms</h2>
         <dl class="help-terms">
-          <dt>Branch / workspace</dt><dd>The SVN checkout (trunk, Misc, Feature) and the design folder inside it. Every tab writes to the active pair shown in the top bar.</dd>
+          <dt>Branch / workspace</dt><dd>The SVN checkout (trunk, Misc, Feature, or any branch added in Settings) and the design folder inside it. Every tab writes to the active pair shown in the top bar.</dd>
           <dt>Active event</dt><dd>The event set on the Event Pipeline. Cycle tabs read its ID and start date.</dd>
           <dt>Preview changes</dt><dd>Works out every cell a tab would write, on a temporary copy. Nothing is saved.</dd>
           <dt>Apply</dt><dd>Writes to the workbooks. Close them in Excel first.</dd>
@@ -1504,7 +1504,13 @@
       <div class="stacked-card">
         <h2 class="card-title">Branch Paths</h2>
         <div id="branch-paths-container"></div>
-        <p class="settings-hint">Each branch's path defaults to a guess based on where this app is installed, shown as placeholder text until confirmed. If your checkout lives somewhere else, use Browse — this is saved per-machine, locally.</p>
+        <div class="branch-path-row branch-add-row">
+          <input type="text" class="text-input branch-add-name" id="branch-add-name" placeholder="New branch, e.g. LiveOps1" aria-label="New branch name" />
+          <input type="text" class="text-input mono" id="branch-add-path" placeholder="Local checkout folder" aria-label="New branch checkout folder" />
+          <button class="secondary-btn" id="branch-add-browse">Browse</button>
+          <button class="primary-btn" id="branch-add-btn">Add branch</button>
+        </div>
+        <p class="settings-hint">Each branch's path defaults to a guess based on where this app is installed, shown as placeholder text until confirmed. If your checkout lives somewhere else, use Browse — this is saved per-machine, locally. Other SVN branches (LiveOps1, QE, …): type the branch name, Browse to its checkout and Add branch. New event IDs then continue after the highest ID in every branch listed here.</p>
       </div>
 
       <div class="stacked-card">
